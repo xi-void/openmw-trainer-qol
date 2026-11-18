@@ -1,18 +1,15 @@
 # TrainerQoL without an engine fork
 
-Investigated 2026-11-18 against official OpenMW 0.51.0, commit
-`f4bec41444214a7903bebd178389ca22ca13f646`, Lua API 129 / UI interface 3.
-This is the latest stable release identified by the [official release listing][release]
-at investigation time. No conclusion here assumes a future development API.
+The current architecture is **experimental pure Lua training** on official
+OpenMW 0.51.0. The project now intentionally skips native rest. Option A meets
+that revised scope using published APIs, including optional two-hour clock
+advancement. Disposable-save testing remains pending.
+[LUA_TRANSACTION_PARITY.md](LUA_TRANSACTION_PARITY.md)
 
-**The full Milestone 2 workflow remains blocked on this release.** Standalone Lua
-can provide the custom UI and most individual mechanical operations, or retain
-native purchases in the original window. It cannot connect the custom purchase
-controls to a public native training transaction with native rest processing.
-Quicktrain demonstrates useful compromises, not that missing connection.
-
-The project will not ship an engine fork, modified binary, MWSE component or
-third-party runtime. No implementation changes were made during this investigation.
+The comparison below records the 2026-11-18 investigation under the earlier
+requirement for full native rest parity. Its hybrid and native-window findings
+still apply. References to a blocked purchase backend or a preferred native
+observation mode reflect that earlier requirement.
 
 ## Architecture comparison
 
@@ -22,9 +19,8 @@ third-party runtime. No implementation changes were made during this investigati
 | **B. Custom UI driving native purchases** | Blocked: no public quote/commit or native-button invocation | Would preserve engine behavior if an upstream service existed; no usable implementation now | Low mechanical maintenance in principle, unavailable on target | Would avoid duplicated mechanics; proposed upstream API needs to respect progression handlers | Cannot implement the required bridge in supported standalone Lua |
 | **C. Native-window enhancement** | Native purchases and keyboard navigation already work; mode reopening is public | Preserves native purchase/rest behavior and native quirks. Automatic reopening still needs validation | Low for native controls/informational additions; moderate for a carefully bounded repeat feature | Best mechanical compatibility with content mods. Other UI/leveling mods can affect lifecycle observations | Low for informational additions; moderate/uncertain for reliable automatic repetition |
 
-Recommendation: keep the current custom prototype intact. If a reduced feature
-set is acceptable, explore C in an optional native mode. Do not ship A as
-vanilla-equivalent, or pretend B exists by using hidden engine functions.
+At the time, full native rest parity favored the native window. The implemented
+pure Lua backend follows the revised instant-training policy.
 
 ## A. Pure Lua implementation
 

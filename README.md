@@ -1,19 +1,10 @@
 # OpenMW Trainer QoL
 
-Standalone Lua Training-window replacement for **OpenMW 0.51.0**. The user has
-verified the Milestone 1 window in-game. **Milestone 2 remains blocked: this build
-does not purchase training.**
-
-This iteration adds source-derived training prices, integer gold formatting,
-trainer/attribute/maximum/affordability checks, clear reasons and refreshed
-requests that preserve selection. The existing layout is retained. No gold,
-skills, progression counters or game time are changed by this build.
-
-Lua can advance the clock, but does not expose vanilla training's native
-rest/effect processing or an acknowledged training transaction. Charging for a
-partial session would change gameplay. See [TRAINING_BACKEND.md](docs/TRAINING_BACKEND.md)
-for evidence, price arithmetic and the smallest viable engine API proposal.
-No engine fork is included.
+Standalone Training window replacement for **OpenMW 0.51.0**. Experimental
+purchases are available for disposable-save testing. When enabled, the
+replacement opens in read-only mode unless you opt in to purchases. Training is
+instantaneous by default.
+In-game verification of purchases is pending.
 
 ## Install and enable
 
@@ -31,9 +22,10 @@ No MWSE, ESP, extra Lua library or runtime compilation is needed.
    ```
 
    Substitute your actual path. Preserve existing game data/content entries.
-3. Set `enabled = true` in [config.lua](scripts/TrainerQoL/config.lua). The shipped
-   default is false. User configuration was not changed automatically.
-4. Disable competing Training replacements, including Quicktrain's replacement UI.
+3. Set `enabled = true` in [config.lua](scripts/TrainerQoL/config.lua).
+   Set `enablePurchases = true` to test purchases. Both ship set to false.
+   Leave `advanceTrainingTime = false` for your first test.
+4. Disable competing Training mods, including Quicktrain's automatic reopening.
 5. Fully restart, load a disposable save and enter Training through normal NPC
    dialogue. Follow [TESTING.md](docs/TESTING.md).
 
@@ -46,17 +38,21 @@ until investigated.
 | Input | Current behavior |
 | --- | --- |
 | Up / Down | Select a skill, wrapping at either end |
-| Enter / E / keypad Enter | Recheck the skill, report rejection and refresh values |
+| Enter / E / keypad Enter | Train once, or refresh eligibility in preview mode |
 | Click a skill row | Select it and issue the same request |
-| Check / refresh control | Recheck the selection |
+| Train / check control | Send the same request for the selected skill |
 | Escape / Close | Return to dialogue |
 
 Requests keep the window open and selection on the same skill ID if still
 offered. Held keys do not repeat; release and press again for another request.
-No per-frame polling or five-session limit is added. Read-only/unavailable labels
-remain because purchases are not implemented.
+Wait for the result before pressing again. There is no five-session limit.
 
-Other [configuration](scripts/TrainerQoL/config.lua) options:
+With `advanceTrainingTime = true`, each verified purchase advances the clock
+by two game hours through OpenMW's world API. Both settings omit native rest,
+including regeneration and the rest-specific processing of active effects.
+See [LUA_TRANSACTION_PARITY.md](docs/LUA_TRANSACTION_PARITY.md).
+
+Other options in [config.lua](scripts/TrainerQoL/config.lua)
 
 - `debug = true`: log openings and rejection codes to `openmw.log`. Errors are
   logged even when debug is false.
@@ -72,16 +68,19 @@ can differ from the actual zero charge; this mod shows the charge. Invalid/missi
 inputs produce `Unavailable`, not an estimate.
 
 Maximum skill is 100 under default progression. Restricted rows have no
-next-level arrow. Insufficient gold is distinct from unknown price or unavailable
-backend. Modified leveling systems need separate integration. Content trainers
-use their native service and live stats; Tamriel Rebuilt purchases are unverified.
+next-level arrow. The window gives distinct reasons for insufficient gold, unknown
+prices and read-only mode. Progression mods can change or veto a gain. Content
+trainers use their native service and live stats. Tamriel Rebuilt purchases still
+need in-game verification.
 
 ## Disable or remove
 
 Set `enabled = false` and fully restart to restore native Training. There is no
 public unregister function, so `reloadlua` is not a supported live toggle.
 To remove, quit and disable the manifest, then remove its data entry if desired.
-No custom gameplay/save state is stored.
+Wait for the purchase result before saving. The mod saves request counters
+and a fault marker to prevent replay after a load. If a save was taken during
+a pending purchase, return to a save from before the purchase.
 
 ## Structure and tests
 
@@ -90,7 +89,9 @@ No custom gameplay/save state is stored.
 | `player.lua` | Input, mode lifecycle, deduplication and selection |
 | `model.lua` | Trainer offers and live data |
 | `pricing.lua` | Source-derived binary32 price arithmetic |
-| `backend.lua` | Eligibility and rejection before mutation |
+| `backend.lua` | Shared eligibility and fresh quotes |
+| `global.lua` | Payment, compensation, and optional world time |
+| `progression.lua` | Trainer-source progression and compensation of known stats |
 | `view.lua` | Layout, currency and blocking reasons |
 | `config.lua`, `log.lua` | Startup options and logging |
 
@@ -102,12 +103,13 @@ luajit tests/run.lua
 python3 tests/check_pricing.py
 ```
 
-The last command needs `g++`, Lua 5.1 and LuaJIT for development only. 22 contract
-tests and 5,436 C++ arithmetic comparisons pass in both Lua runtimes. These do not
-demonstrate a successful engine transaction. Purchase integration remains
-explicitly blocked; **Milestone 2 is not complete**.
+The last command needs `g++`, Lua 5.1 and LuaJIT for development only.
+The Lua suite exercises payment, progression, repeated purchases, UI controls
+and injected failures using API doubles. The C++ comparison covers 5,436 price
+cases in each runtime. Follow the disposable-save procedure for acceptance.
+[TESTING.md](docs/TESTING.md)
 
-The historical [feasibility report](docs/FEASIBILITY.md) and current
-[backend report](docs/TRAINING_BACKEND.md) contain pinned sources. No Quicktrain
-code/assets were copied; its source/license could not be verified. Text is English,
-with game names from records. Font/scaling checks remain manual.
+The backend uses public Lua APIs across several event batches. Compensation
+can restore known fields after detectable failures. Other mods can still alter
+state during a purchase, and OpenMW offers no atomic rollback for those
+side effects. [Transaction protocol](docs/TRAINING_BACKEND.md)

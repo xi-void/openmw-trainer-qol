@@ -9,10 +9,11 @@ local ui = require('openmw.ui')
 local backend = require('scripts.TrainerQoL.backend')
 local log = require('scripts.TrainerQoL.log')
 local view = require('scripts.TrainerQoL.view')
+local progression = require('scripts.TrainerQoL.progression')
 
 -- Fail before registering: unsupported engines retain their original window.
 if core.API_REVISION ~= 129 or not I.UI or I.UI.version ~= 3 or not I.MWUI then
-    print('[TrainerQoL] Read-only prototype requires the OpenMW 0.51 API (v129, UI v3).')
+    print('[TrainerQoL] Requires the OpenMW 0.51 API (v129, UI v3).')
     return {}
 end
 
@@ -22,13 +23,21 @@ local held = {}
 local element, trainer, snapshot
 local selected = 1
 local selectedId
-local busy = false
+local pending, fault
+local sequence = 0
 local generation = 0
-local status = 'Purchases unavailable on stock 0.51. Training attempts refresh costs and restrictions.'
+local status
 local actions
 
 local function active()
     return element ~= nil and I.UI.getMode() == I.UI.MODE.Training
+end
+
+local function cancelPending()
+    if not pending then return end
+    pending.cancelled = true
+    local ok, err = pcall(core.sendGlobalEvent, 'TrainerQoL_Cancel', { id = pending.id })
+    if not ok then log.error('Cancellation delivery failed: ' .. tostring(err)) end
 end
 
 local function hide()
@@ -40,6 +49,7 @@ end
 
 local function close()
     if not active() then return end
+    cancelPending()
     hide()
     trainer = nil
     selectedId = nil
@@ -52,7 +62,7 @@ local function render()
 end
 
 local function selectRow(index)
-    if not active() or not snapshot.rows[index] then return end
+    if not active() or pending or not snapshot.rows[index] then return end
     selected = index
     selectedId = snapshot.rows[index].id
     status = snapshot.rows[index].reason
@@ -60,7 +70,8 @@ local function selectRow(index)
 end
 
 local function acceptSnapshot(data, reason)
-    snapshot = data or { trainerName = 'Training unavailable', rows = {}, notice = reason }
+    snapshot = data or { trainerName = 'Training unavailable', rows = {}, notice = reason,
+        purchasesEnabled = config.enablePurchases == true }
     selected = 1
     for index, row in ipairs(snapshot.rows) do
         if row.id == selectedId then selected = index; break end
@@ -69,16 +80,37 @@ local function acceptSnapshot(data, reason)
 end
 
 local function requestTraining()
-    if not active() or busy then return end
-    busy = true
+    if not active() or pending then return end
+    if fault then status = fault; render(); return end
+    local previous = snapshot.rows[selected]
     local ok, result = pcall(backend.request, trainer, self, selectedId)
-    busy = false
     if not ok then
         log.error('Training request failed: ' .. tostring(result))
         result = { reason = 'Training data could not be refreshed. Close and reopen Training.' }
     end
     acceptSnapshot(result.snapshot, result.reason)
     status = result.reason
+    if result.ready then
+        if not previous or previous.current ~= result.row.current or previous.price ~= result.row.price then
+            status = 'Training values changed. Review the refreshed price and try again.'
+        elseif not I.SkillProgression or I.SkillProgression.version ~= 2 then
+            status = 'Experimental purchases require SkillProgression v2.'
+        else
+            sequence = sequence + 1
+            pending = { id = sequence, trainer = trainer, skillId = selectedId,
+                price = result.row.price, level = result.row.current }
+            local sent, err = pcall(core.sendGlobalEvent, 'TrainerQoL_Request', {
+                id = pending.id, player = self.object, trainer = trainer, skillId = selectedId,
+                price = pending.price, level = pending.level,
+            })
+            status = 'Training pending...'
+            if not sent then
+                log.error(tostring(err))
+                fault = 'Request delivery failed. Purchases stopped; reload a pre-training save.'
+                status = fault
+            end
+        end
+    end
     render()
 end
 
@@ -110,7 +142,8 @@ local function show(target)
     if target and target ~= trainer then selectedId = nil end
     trainer = target or trainer
     acceptSnapshot(backend.snapshot(trainer, self))
-    status = snapshot.rows[selected] and snapshot.rows[selected].reason or snapshot.notice
+    status = fault or (pending and 'Training pending...')
+        or (snapshot.rows[selected] and snapshot.rows[selected].reason or snapshot.notice)
     log.debug('Opened Training for ' .. snapshot.trainerName)
     -- Ignore the Enter/E that opened the service until it is released.
     for _, code in ipairs(keys) do held[code] = input.isKeyPressed(code) end
@@ -129,13 +162,72 @@ end
 
 I.UI.registerWindow('Training', show, hide)
 
+local function grant(data)
+    if not pending or data.id ~= pending.id or pending.grantHandled then return end
+    pending.grantHandled = true -- Set before dispatch, even if a handler throws.
+    local result
+    local ok, err = pcall(function()
+        if pending.cancelled or not active() or trainer ~= pending.trainer or data.trainer ~= trainer
+            or data.skillId ~= pending.skillId or data.price ~= pending.price
+            or not config.enablePurchases then
+            result = { granted = false, reason = 'Training closed or cancelled before the skill increase.' }
+            return
+        end
+        local check = backend.request(trainer, self, pending.skillId, pending.price)
+        if not check.ready or check.row.current ~= pending.level or check.row.price ~= pending.price then
+            result = { granted = false, reason = check.reason or 'Training values changed while payment was pending.' }
+            return
+        end
+        result = progression.grant(self, pending.skillId, data.before)
+    end)
+    if not ok then
+        log.error(tostring(err))
+        result = { granted = false, fault = true, reason = 'Progression error: ' .. tostring(err) }
+    end
+    result.id = data.id
+    local sent, sendError = pcall(core.sendGlobalEvent, 'TrainerQoL_Progress', result)
+    if not sent then
+        log.error('Progression result delivery failed: ' .. tostring(sendError))
+        fault = 'Progression result delivery failed. Purchases stopped; load a pre-training save.'
+        if active() then status = fault; render() end
+    end
+end
+
 return {
-    engineHandlers = { onKeyPress = keyPress, onKeyRelease = keyRelease },
+    engineHandlers = {
+        onKeyPress = keyPress, onKeyRelease = keyRelease,
+        onSave = function() return { sequence = sequence, pending = pending ~= nil, fault = fault } end,
+        onLoad = function(data)
+            data = data or {}
+            sequence, pending, fault = data.sequence or 0, nil, data.fault
+            if data.pending then fault = 'Save loaded during pending training. Load a pre-training save before purchasing.' end
+        end,
+    },
     eventHandlers = {
+        TrainerQoL_Grant = grant,
+        TrainerQoL_Result = function(result)
+            if not pending or result.id ~= pending.id then return end
+            pending = nil
+            if result.fault then fault = result.reason end
+            log.debug('Request result: ' .. tostring(result.code))
+            if active() then
+                acceptSnapshot(backend.snapshot(trainer, self))
+                status = result.reason
+                render()
+            else
+                ui.showMessage(result.reason)
+            end
+        end,
+        TrainerQoL_Fault = function(reason)
+            fault = reason
+            log.error(reason)
+            if active() then status = reason; render() end
+        end,
         UiModeChanged = function()
             for _, mode in ipairs(I.UI.modes) do
                 if mode == I.UI.MODE.Training then return end
             end
+            cancelPending()
             hide()
             trainer = nil
             selectedId = nil

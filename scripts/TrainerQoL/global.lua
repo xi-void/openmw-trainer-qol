@@ -1,0 +1,221 @@
+-- Global payment coordinator. Public events provide phase boundaries, not atomicity.
+local config = require('scripts.TrainerQoL.config')
+local core = require('openmw.core')
+if not config.enabled or not config.enablePurchases or core.API_REVISION ~= 129 then return {} end
+
+local world = require('openmw.world')
+local types = require('openmw.types')
+local backend = require('scripts.TrainerQoL.backend')
+local progression = require('scripts.TrainerQoL.progression')
+local log = require('scripts.TrainerQoL.log')
+local tx, fault, lastResult
+local lastId = 0
+local function integer(n) return type(n) == 'number' and n >= 0 and n <= 2147483647 and n == math.floor(n) end
+local function gold(player) return types.Actor.inventory(player):countOf('gold_001') end
+
+local function reply(player, result)
+    local ok, err = pcall(function() player:sendEvent('TrainerQoL_Result', result) end)
+    if not ok then log.error('Result delivery failed; do not retry: ' .. tostring(err)) end
+end
+
+local function finish(success, code, reason, critical)
+    local current = tx
+    tx = nil
+    if critical then fault = reason .. ' Purchases stopped; load a save from before this transaction.' end
+    lastResult = { id = current.id, success = success, code = code,
+        reason = fault or reason, fault = critical or false }
+    log.debug('Request ' .. current.id .. ': ' .. code)
+    if critical then log.error(lastResult.reason) end
+    reply(current.player, lastResult)
+end
+
+local function defer(phase)
+    tx.phase = phase
+    tx.processing = nil
+    core.sendGlobalEvent('TrainerQoL_Step', { id = tx.id, phase = phase })
+end
+
+local function fail(reason, critical)
+    tx.reason, tx.critical = reason, critical or tx.critical
+    defer('refund') -- Let queued financial actions settle before compensating them.
+end
+
+local function trained()
+    local level = string.format('%.2f', tx.before.base + 1):gsub('0+$', ''):gsub('%.$', '')
+    finish(true, 'trained', string.format('Trained %s to %s for %.0f gold.', tx.skillName, level, tx.price))
+end
+
+local function step(data)
+    if not tx or data.id ~= tx.id or data.phase ~= tx.phase then return end
+    local phase = tx.phase
+    tx.processing = phase
+    tx.phase = 'processing' -- A duplicated event cannot execute a phase twice.
+    if phase == 'payment' then
+        if gold(tx.player) ~= tx.goldBefore - tx.price
+            or types.Actor.getBarterGold(tx.trainer) ~= tx.poolBefore + tx.price then
+            return fail('Payment did not match the requested amount.', true)
+        end
+        if tx.cancelled then return fail('Training cancelled before the skill increase.') end
+        tx.phase = 'grant'
+        tx.processing = nil
+        tx.player:sendEvent('TrainerQoL_Grant', { id = tx.id, trainer = tx.trainer,
+            skillId = tx.skillId, price = tx.price, before = tx.before })
+    elseif phase == 'refund' then
+        -- Do not overwrite unrelated inventory/pool changes or guess a refund amount.
+        local moneyOk, moneyError = pcall(function()
+            local money = gold(tx.player)
+            if money == tx.goldBefore - tx.removed then
+                if tx.removed > 0 then world.createObject('gold_001', tx.removed):moveInto(tx.player) end
+            else assert(money == tx.goldBefore, 'Gold changed unexpectedly; automatic refund was not safe') end
+        end)
+        if not moneyOk then
+            tx.critical = true
+            tx.reason = tx.reason .. ' Refund error: ' .. tostring(moneyError)
+        end
+        local poolOk, poolError = pcall(function()
+            local pool = types.Actor.getBarterGold(tx.trainer)
+            if tx.price > 0 and pool == tx.poolBefore + tx.price then
+                types.Actor.setBarterGold(tx.trainer, tx.poolBefore)
+            else assert(pool == tx.poolBefore, 'Trainer gold changed; its pool was not overwritten') end
+        end)
+        if not poolOk then
+            tx.critical = true
+            tx.reason = tx.reason .. ' Trainer refund error: ' .. tostring(poolError)
+        end
+        defer('refundCheck')
+    elseif phase == 'refundCheck' then
+        local readOk, restored = pcall(function()
+            return gold(tx.player) == tx.goldBefore and types.Actor.getBarterGold(tx.trainer) == tx.poolBefore
+                and (not tx.checkCompensation or progression.equal(progression.capture(tx.player, tx.skillId), tx.before))
+        end)
+        restored = readOk and restored
+        finish(false, 'transaction_failed', tx.reason .. (restored and ' Payment restored.' or ' Compensation could not be verified.'),
+            tx.critical or not restored)
+    elseif phase == 'time' then
+        local elapsed = core.getGameTime() - tx.timeBefore
+        if math.abs(elapsed - 7200) > 1 then
+            finish(false, 'time_failed', 'Training was paid and applied, but the two-hour clock advance could not be verified.', true)
+        else trained() end
+    end
+end
+
+local function request(data)
+    if type(data) ~= 'table' or data.player ~= world.players[1]
+        or not integer(data.id) or data.id == 0 then return end
+    if fault then return reply(data.player, { id = data.id, success = false, code = 'fault', reason = fault, fault = true }) end
+    if data.id <= lastId then
+        if lastResult and data.id == lastResult.id then reply(data.player, lastResult) end
+        return
+    end
+    lastId = data.id
+    if tx then
+        return reply(data.player, { id = data.id, success = false, code = 'busy', reason = 'A training request is already pending.' })
+    end
+    local result = backend.request(data.trainer, data.player, data.skillId)
+    if not result.ready then
+        result.id, result.snapshot = data.id, nil
+        return reply(data.player, result)
+    end
+    local row = result.row
+    if row.current ~= data.level or row.price ~= data.price then
+        return reply(data.player, { id = data.id, success = false, code = 'quote_changed',
+            reason = 'Training values changed. Review the refreshed price and try again.' })
+    end
+    local pool = types.Actor.getBarterGold(data.trainer)
+    assert(integer(pool) and integer(pool + row.price), 'Trainer gold would overflow the engine integer range')
+    local before = progression.capture(data.player, data.skillId)
+    assert(before.base == row.current, 'Skill changed during validation')
+    tx = { id = data.id, player = data.player, trainer = data.trainer, skillId = data.skillId,
+        skillName = row.name, price = row.price, before = before, goldBefore = result.snapshot.gold,
+        poolBefore = pool, removed = 0, phase = 'reserve' }
+    -- remove() updates counts immediately; setBarterGold() is deferred in 0.51.
+    local left = tx.price
+    for _, stack in ipairs(types.Actor.inventory(tx.player):findAll('gold_001')) do
+        if left == 0 then break end
+        local count = math.min(left, stack.count)
+        if count > 0 then
+            stack:remove(count)
+            tx.removed = tx.removed + count
+            left = left - count
+        end
+    end
+    assert(left == 0 and gold(tx.player) == tx.goldBefore - tx.price, 'Gold removal was incomplete')
+    if tx.price > 0 then types.Actor.setBarterGold(tx.trainer, tx.poolBefore + tx.price) end
+    defer('payment')
+end
+
+local function progressResult(data)
+    if not tx or data.id ~= tx.id or tx.phase ~= 'grant' then return end
+    tx.phase = 'progressCheck'
+    if not data.granted then
+        tx.checkCompensation = data.attempted
+        return fail(data.reason or 'Training cancelled.', data.fault)
+    end
+    -- The player's self-stat cache is not enough: read engine state globally.
+    if not data.after or data.after.base ~= tx.before.base + 1
+        or not progression.equal(progression.capture(tx.player, tx.skillId), data.after) then
+        return fail('Applied progression differs from the acknowledged increase.', true)
+    end
+    tx.applied = true
+    if gold(tx.player) ~= tx.goldBefore - tx.price
+        or types.Actor.getBarterGold(tx.trainer) ~= tx.poolBefore + tx.price then
+        return finish(false, 'payment_changed', 'The skill increased, but payment changed before completion.', true)
+    end
+    if config.advanceTrainingTime then
+        tx.timeBefore = core.getGameTime()
+        world.advanceTime(2)
+        defer('time')
+    else trained() end
+end
+
+local function guarded(fn)
+    return function(data)
+        if not config.enabled or not config.enablePurchases then return end
+        local ok, err = pcall(fn, data)
+        if ok then return end
+        log.error(tostring(err))
+        if tx then
+            if tx.phase == 'reserve' then
+                -- A synchronous remove may fail after earlier stacks were debited.
+                local readOk, amount = pcall(function() return tx.goldBefore - gold(tx.player) end)
+                if readOk and integer(amount) and amount <= tx.price then tx.removed = amount
+                else tx.critical = true end
+                fail('Payment error: ' .. tostring(err), tx.critical)
+            elseif tx.phase == 'grant' then
+                fail('Could not deliver the progression request: ' .. tostring(err))
+            elseif not tx.applied and tx.processing ~= 'refund' and tx.processing ~= 'refundCheck' then
+                fail('Transaction verification error: ' .. tostring(err), true)
+            else
+                finish(false, 'transaction_error', 'Transaction error: ' .. tostring(err), true)
+            end
+        elseif type(data) == 'table' and data.player == world.players[1] then
+            reply(data.player, { id = data.id, success = false, code = 'transaction_error',
+                reason = 'Training validation failed: ' .. tostring(err) })
+        end
+    end
+end
+
+return {
+    eventHandlers = {
+        TrainerQoL_Request = guarded(request),
+        TrainerQoL_Step = guarded(step),
+        TrainerQoL_Progress = guarded(progressResult),
+        TrainerQoL_Cancel = guarded(function(data)
+            if tx and data.id == tx.id then tx.cancelled = true end
+        end),
+    },
+    engineHandlers = {
+        onSave = function() return { lastId = lastId, pending = tx ~= nil, fault = fault, lastResult = lastResult } end,
+        onLoad = function(data)
+            data = data or {}
+            lastId, lastResult, tx = data.lastId or 0, data.lastResult, nil
+            fault = data.fault
+            if data.pending then
+                fault = 'Save loaded during pending training. Purchases stopped; load a save from before that transaction.'
+            end
+        end,
+        onPlayerAdded = function(player)
+            if fault then log.error(fault); player:sendEvent('TrainerQoL_Fault', fault) end
+        end,
+    },
+}

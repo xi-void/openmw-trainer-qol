@@ -307,12 +307,12 @@ test('invalid and failing reads remain closable without showing invented values'
     findText('[ Close ]').events.mouseClick()
     equal(removals, 2)
 end)
-test('otherwise valid purchase is explicitly blocked by missing native rest', function()
+test('otherwise valid purchase remains explicitly read-only by default', function()
     resetData()
     gold = 10000
     local result = backend.request(trainer, player, 'z')
     equal(result.success, false)
-    equal(result.code, 'backend_unavailable')
+    equal(result.code, 'read_only')
     equal(result.snapshot.rows[1].next, 22)
     equal(result.snapshot.rows[1].trainable, false)
     equal(playerStats.z.base, 21)
@@ -323,7 +323,7 @@ test('insufficient gold differs from unavailable backend and unavailable price',
     resetData()
     equal(backend.request(trainer, player, 'z').code, 'insufficient_gold')
     gold = 10000
-    equal(backend.request(trainer, player, 'z').code, 'backend_unavailable')
+    equal(backend.request(trainer, player, 'z').code, 'read_only')
     trainingMod = nil
     equal(backend.request(trainer, player, 'z').code, 'price_unavailable')
 end)
@@ -351,7 +351,7 @@ test('engine-setting ambiguity and explicitly selected skill basis', function()
     config.trainerSkillBasis = 'base'
     equal(backend.request(trainer, player, 'z').code, 'trainer_limit')
     config.trainerSkillBasis = 'modified'
-    equal(backend.request(trainer, player, 'z').code, 'backend_unavailable')
+    equal(backend.request(trainer, player, 'z').code, 'read_only')
     npcStats.c = readonly({ base = 86, modified = 101 })
     equal(ids(model.snapshot(trainer, player)), 'c,z,a')
     resetData()
@@ -427,4 +427,5 @@ test('eligibility read errors are contained before presenting a quote', function
     assert(result.reason:find('Could not read trainer data', 1, true))
 end)
 print(tests .. ' tests passed (API doubles; not in-game validation).')
-print('BLOCKED: successful purchase(s), skill progression, gold debit and two-hour rest integration.')
+local purchases = dofile('tests/transactions.lua')
+print((tests + purchases) .. ' total tests passed.')

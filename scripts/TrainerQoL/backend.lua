@@ -1,8 +1,9 @@
--- No mutations until native rest/effect advancement and commit support exist.
+-- Shared read-only validation; mutations belong to the transaction coordinator.
 local model = require('scripts.TrainerQoL.model')
 local log = require('scripts.TrainerQoL.log')
-local M = { available = false }
-local missing = 'Purchases unavailable: vanilla rest/effect processing is not exposed to Lua in OpenMW 0.51.'
+local config = require('scripts.TrainerQoL.config')
+local M = {}
+local missing = 'Read-only preview: enablePurchases is disabled.'
 
 local function eligibility(row, gold)
     if row.current + 1 > 100 then return 'maximum', 'Maximum skill level is 100.' end
@@ -21,21 +22,25 @@ local function eligibility(row, gold)
     if gold < row.price then return 'insufficient_gold', 'Insufficient gold for this session.' end
 end
 
-local function inspect(trainer, player)
+local function inspect(trainer, player, reservedGold)
     local data, reason = model.snapshot(trainer, player)
     if not data then return nil, reason end
     for _, row in ipairs(data.rows) do
-        row.blockCode, row.reason = eligibility(row, data.gold)
+        row.blockCode, row.reason = eligibility(row, data.gold + (reservedGold or 0))
         row.eligible = row.blockCode == nil
         row.next = row.eligible and row.current + 1 or nil
-        row.trainable = false
-        if row.eligible then row.blockCode, row.reason = 'backend_unavailable', missing end
+        row.trainable = row.eligible and config.enablePurchases == true
+        if row.eligible then
+            if row.trainable then row.reason = 'Ready to train.'
+            else row.blockCode, row.reason = 'read_only', missing end
+        end
     end
+    data.purchasesEnabled = config.enablePurchases == true
     return data
 end
 
-function M.snapshot(trainer, player)
-    local ok, data, reason = pcall(inspect, trainer, player)
+function M.snapshot(trainer, player, reservedGold)
+    local ok, data, reason = pcall(inspect, trainer, player, reservedGold)
     if not ok then
         log.error('Cannot read training data: ' .. tostring(data))
         return nil, 'Could not read trainer data. Close and reopen Training.'
@@ -43,11 +48,13 @@ function M.snapshot(trainer, player)
     return data, reason
 end
 
-function M.request(trainer, player, skillId)
-    local data, reason = M.snapshot(trainer, player) -- Never trust a stale quote.
+function M.request(trainer, player, skillId, reservedGold)
+    -- reservedGold is used only while an acknowledged payment is held.
+    local data, reason = M.snapshot(trainer, player, reservedGold)
     if not data then return { success = false, code = 'trainer_unavailable', reason = reason } end
     for _, row in ipairs(data.rows) do
         if row.id == skillId then
+            if row.trainable then return { ready = true, row = row, snapshot = data } end
             log.debug('Rejected ' .. skillId .. ': ' .. row.blockCode)
             return { success = false, code = row.blockCode, reason = row.reason, snapshot = data }
         end

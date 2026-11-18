@@ -37,7 +37,8 @@ local function topThree(rows, field)
 end
 
 local function snapshot(trainer, player)
-    if not trainer or not trainer:isValid() or not types.NPC.objectIsInstance(trainer) then
+    if not trainer or not trainer:isValid() or not types.NPC.objectIsInstance(trainer)
+        or trainer.enabled == false then
         return nil, 'The trainer is unavailable. Close this window and reopen Training.'
     end
     local record = types.NPC.record(trainer)
@@ -88,7 +89,7 @@ local function snapshot(trainer, player)
         if row.id ~= modified[i].id then
             result.rows = {}
             result.notice = 'Skill offers are unavailable: base and modified trainer rankings differ.\n'
-                .. 'Disable this prototype to see the native offers.'
+                .. 'Match trainerSkillBasis to the engine setting, or use native Training.'
             break
         end
     end

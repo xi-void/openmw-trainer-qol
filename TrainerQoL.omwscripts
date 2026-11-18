@@ -1,1 +1,2 @@
 PLAYER: scripts/TrainerQoL/player.lua
+GLOBAL: scripts/TrainerQoL/global.lua

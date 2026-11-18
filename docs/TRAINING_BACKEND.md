@@ -1,33 +1,53 @@
 # Training backend: Milestone 2
 
-**Status: blocked for actual purchases on stock OpenMW 0.51.0. Milestone 2 is not
-complete.** The user has confirmed the Milestone 1 window replacement in-game.
-No skill gain, gold debit or training-time advancement by this mod has been
-verified in-game. This iteration implements source-derived prices, eligibility
-diagnostics, refreshed requests and input fixes. Every purchase request returns
-a failure before any gameplay mutation.
+Experimental Lua purchases are implemented on official OpenMW 0.51.0,
+Lua API 129 and UI interface 3. Purchases are off by default. Instant training
+intentionally skips rest. Disposable-save verification remains pending.
+[OpenMW release source](https://github.com/OpenMW/openmw/tree/f4bec41444214a7903bebd178389ca22ca13f646)
 
-## Confirmed capabilities
+## Transaction sequence
 
-Baseline: official `openmw-0.51.0`, commit
-[`f4bec41444214a7903bebd178389ca22ca13f646`](https://github.com/OpenMW/openmw/tree/f4bec41444214a7903bebd178389ca22ca13f646),
-Lua API 129, UI interface 3. Installed declarations were cross-checked with the
-official versioned documentation and release source. No development-only API,
-MWSE function, private UI function or engine fork is used.
+1. The player script obtains the trainer from the normal Training window entry.
+   It revalidates the selected row and requires a fresh deliberate press if its
+   displayed skill level or price changes. A request locks input until a result.
+2. The global script accepts one request ID at a time, checks the actual player,
+   and rereads the trainer, offer, cap, attribute, gold and price before payment.
+   It debits the exact count across gold stacks and adds the same amount to the
+   trainer's barter pool. A zero-price session skips both writes.
+3. A subsequent global event checks both balances after deferred writes. The
+   player checks that the same Training session is still open and revalidates
+   eligibility and the quote, taking reserved gold into account. It dispatches
+   Trainer-source progression once and checks for exactly one level.
+4. The global script compares applied progression with the player's acknowledged
+   skill, XP, level progress and attribute/specialization counters. It checks
+   payment again and optionally advances world time by two hours. The player
+   refreshes the same window and selected skill after the result.
+5. Escape returns to dialogue. Closing before the progression call cancels
+   it and triggers a refund when payment was already reserved. Closing after
+   progression leaves the queued purchase to finish and shows its result
+   without reopening Training.
 
-| Capability | Confirmed 0.51 access | Decision |
-| --- | --- | --- |
-| Trainer reference/service/skills | Native Training target, NPC records, live stats | Used |
-| Native quote/commit | No public binding found | Quote formula reproduced; commit unavailable |
-| Derived disposition | `types.NPC.getDisposition(trainer, player)` | Used, including native modifiers |
-| Mercantile, attributes, fatigue, GMSTs | Stats accessors and `core.getGMST` | Used for pricing |
-| Gold removal | Global `GameObject:remove(count)` on inventory stacks | Exists; not called independently |
-| Merchant gold pool | `types.Actor.getBarterGold` / `setBarterGold` | Exists; not changed independently |
-| Skill/level progression | Player `I.SkillProgression.skillLevelUp(id, 'trainer')` | Exists; not called independently |
-| Clock/weather/item recharge | Global `world.advanceTime(hours)` | Exists; does not perform native rest |
-| Rest/effect processing | No public equivalent of `MechanicsManager::rest(hours, false)` found | Blocking requirement |
-| Native trainer-skill setting | No public getter found | Agreement check or explicitly matching config |
-| Atomic commit/result | No training completion/result API | Requires an engine contract |
+Phase checks and monotonic request IDs prevent duplicate and stale events from
+repeating writes. Session state survives temporary UI hide/show while a request
+is pending. Saved request counters prevent replay. Loading a save that recorded
+an in-flight transaction disables purchases because the engine cannot safely
+resume or roll back the whole transaction. Use a pre-purchase save in that case.
+
+## Error handling
+
+A declined or throwing progression handler triggers a best-effort restore of
+the selected skill, its fractional XP, level progress, and the attribute and
+specialization counters. The global script refunds gold and restores the barter
+pool when observed balances make that compensation safe. It checks the resulting
+state. Unexpected balances, failed compensation and ambiguous results can disable
+further purchases for the save. A clock-advance failure after a verified session
+keeps the paid skill increase and reports the fault.
+
+The APIs apply some writes later and supply no shared commit or rollback.
+Arbitrary handler side effects, unrelated mutations and interruptions can
+survive compensation. Request/result delivery cannot be retried safely after an
+ambiguous failure. Use the prior save if checks report an unresolved state.
+[Mechanics parity and API details](LUA_TRANSACTION_PARITY.md)
 
 ## Price calculation
 
@@ -82,156 +102,21 @@ different equations or float optimization are outside that claim; in-game price
 comparison is still required. The C++ harness is a development test, not a mod
 dependency, and no Quicktrain source is used.
 
-## Eligibility and content compatibility
+## Offers and restrictions
 
-Offer ranking retains native content order for ties and reads live stats,
-including autocalculated and content-mod NPCs. There is no trainer database.
-With `trainerSkillBasis = 'auto'`, both ordered top-three lists must agree. If the
-selected skill's base/modified caps straddle the player's skill, eligibility is
-indeterminate. Alternatively explicitly match the engine setting: `'base'` for
-`trainers training skills based on base skill = true`, `'modified'` for false.
-This does not change the engine setting. A wrong choice can show wrong offers/caps.
+The model reads actual NPC records and live skills, so content NPCs do not need
+a hardcoded trainer list. Ties retain native skill-record order. With
+`trainerSkillBasis = 'auto'`, ordered base and modified top-three lists must
+agree. An ambiguous cap blocks the affected purchase. Set the option explicitly
+to match the engine setting if needed. The governing restriction compares the
+player's base skill with their modified attribute. A purchase whose next value
+would exceed 100 is rejected before payment.
 
-Checks report distinct maximum, trainer, attribute, unknown-setting, unknown-price,
-insufficient-gold and unavailable-backend reasons. Definite skill restrictions
-precede affordability in the UI, so money does not appear to solve an impossible
-increase. This differs from the native handler's first-failure ordering. The
-governing restriction compares player **base** skill to the **modified** attribute.
-Maximum 100 follows default Morrowind progression. The requested safeguard also
-rejects fractional values whose +1 would exceed 100; custom leveling systems need
-separate integration. No five-sessions-per-level limit is added.
+The Quicktrain comparison and alternatives are recorded separately.
+[QUICKTRAIN_ANALYSIS.md](QUICKTRAIN_ANALYSIS.md) · [NO_FORK_OPTIONS.md](NO_FORK_OPTIONS.md)
 
-`row.eligible` means these known mechanical checks passed. `row.trainable` remains
-false while the backend is unavailable. Restricted rows have no next-level arrow:
-100 → 101 is never presented. A quoted cost does not imply a purchasable session.
+## Validation
 
-## The missing rest step
-
-This refines the first investigation: **`world.advanceTime(2)` is public in 0.51**.
-Its [documentation](https://openmw.readthedocs.io/en/openmw-0.51.0/reference/lua-scripting/openmw_world.html)
-explicitly excludes regeneration. The
-[`binding`](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/apps/openmw/mwlua/worldbindings.cpp#L74)
-queues engine time advancement and AI fast-forwarding. The
-[`world implementation`](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/apps/openmw/mwworld/worldimp.cpp#L787)
-handles loaded-cell magic-item recharge, weather, calendar and related updates.
-Changing GameHour or time scale would not be equivalent.
-
-Native Training separately calls `MechanicsManager::rest(2, false)` **before**
-advancing time. Its
-[`Actors::rest`](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/apps/openmw/mwmechanics/actors.cpp#L1876)
-restores fatigue on living managed actors, processes effects according to range,
-death and state, updates visuals and fast-forwards AI. Effect duration uses the
-game-time scale, including its zero case. Its
-[`adjustMagicEffects`](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/apps/openmw/mwmechanics/actors.cpp#L779)
-also handles effect-caused deaths and summons. `sleep = false` matters: this is
-not an unconditional health/magicka refill.
-
-Removing active spells, restoring only player fatigue or moving the clock omits
-this native processing. No timed active-spell update/rest operation was found in
-the public API or built-in events. The
-[`durationLeft` binding](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/apps/openmw/mwlua/magicbindings.cpp#L315)
-is explicitly read-only, so subtracting time from active effects is not an
-available shortcut. Reimplementing rest would expand into engine
-magic, death and summon logic, with substantial content-mod incompatibility. The
-mod does not charge for an incomplete imitation of a session.
-
-## Progression and atomicity
-
-Native training uses SkillProgression with source `trainer`. Default
-[`playerskillhandlers.lua`](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/files/data-mw/scripts/omw/playerskillhandlers.lua)
-handles skill gain, retained fractional XP, character-level progress, governing
-attribute and specialization counters. A direct `.base` write bypasses that
-integration. The progression call must not be repeated after a native commit.
-
-The dispatcher has no transaction success result; handlers can veto or throw.
-Gold removal/pool changes are global operations; progression is in the player
-context with delayed stat writes. A boolean lock and event exchange do not make
-those operations atomic or supply rollback. This revision performs **none** of
-the mutations when the full behavior is unavailable. Tests do not fabricate a
-successful engine purchase.
-
-## Code and input
-
-`model.lua` reads data; `pricing.lua` supplies pure arithmetic; `backend.lua`
-inspects eligibility and explicitly rejects requests. `player.lua` shares one
-Enter/E/keypad/mouse request route and keeps selection by ID. `view.lua` retains
-the layout while displaying integer currency and reasons. `log.lua` always logs
-errors and enables extra diagnostics through `config.debug`.
-
-A shared key-down guard prevents widget/engine duplication until release. A
-generation guard rejects stale mouse callbacks after closing. Repeated deliberate
-presses work; row clicks select and request. Requests refresh gold, cost and
-restrictions and retain the selected ID if still offered. Escape removes only
-Training. There is no frame polling. This is request deduplication, not proof of
-a future asynchronous purchase protocol: its pending guard must last until
-engine completion.
-
-## No-fork investigation: Quicktrain and native-window alternatives
-
-The extracted Quicktrain source was inspected on 2026-11-18. It reveals two
-separate approaches, not a previously missed native purchase API:
-
-- [quicktrain.lua:7–25](../references/quicktrain/scripts/QuickTrain/quicktrain.lua#L7-L25)
-  reopens Training through public UI modes after simulation timers and a
-  `skillraise` sound check. With replacement disabled, the original window makes
-  the native purchase, including rest and time. This is a reopening heuristic,
-  not a continuously open custom window or a transaction completion event.
-- [training_window.lua:110–148](../references/quicktrain/scripts/QuickTrain/training_window.lua#L110-L148)
-  implements its own purchase through a global gold-removal event, the Trainer
-  progression source and a time event. Its
-  [time helper:17–57](../references/quicktrain/scripts/QuickTrain/quicktrain_time.lua#L17-L57)
-  temporarily sets game-time scale to 35,000 and restores it after the target is
-  exceeded. It does not invoke native rest. Payment and progression are not
-  acknowledged as a single completed operation.
-
-An additional confirmed native capability is keyboard button navigation:
-Tab/arrows and Enter/keypad Enter/Space are handled by
-[keyboardnavigation.cpp:169–298](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/apps/openmw/mwgui/keyboardnavigation.cpp#L169-L298).
-Retaining native buttons can preserve native purchases, but Lua cannot activate
-a selected native skill, guarantee retained focus or keep the original dialogue
-alive through native completion. A documented progression hook plus UI events
-is worth evaluating for native reopening; it is not a verified completion
-contract and is not implemented here.
-
-See [QUICKTRAIN_ANALYSIS.md](QUICKTRAIN_ANALYSIS.md) for exact references and
-verified author permissions, and [NO_FORK_OPTIONS.md](NO_FORK_OPTIONS.md) for the
-architecture comparison. The no-fork constraint remains absolute: the proposal
-below is for a future official upstream API, not a custom engine distribution.
-The existing prototype and tests remain unchanged by this investigation.
-
-## Smallest complete solution: future official upstream API
-
-No engine fork, patch, invented callable API or runtime compiled dependency ships
-here. For gameplay now, disable the replacement and use native Training.
-
-The smallest missing mechanics primitive is native rest/effect processing.
-Exposing rest alone would still leave atomicity, trainer settings and completion
-to solve. The smallest robust solution for the complete request is an upstream
-training service shared by the native window and Lua:
-
-1. **Query** the active trainer's offered IDs, effective caps, actual charge and
-   eligibility using native settings/arithmetic. Use a quote token; changed
-   prices are rejected/refreshed rather than silently charged.
-2. **Commit one session** after rechecking dialogue target/service, validity,
-   offer, cap, modified attribute, maximum and funds. Coordinate exactly one
-   progression dispatch, gold removal/pool credit, native rest and two hours of
-   time advancement. Honor vetoes without charging and specify what is guaranteed
-   when arbitrary third-party handlers throw or mutate unrelated state.
-3. **Acknowledge completion** with success/failure, request ID and refreshed state
-   after effects/time finish, keeping Training open. Duplicate/pending IDs cannot
-   mutate twice. Closing/target loss invalidates uncommitted requests; input
-   resumes only after acknowledgement.
-
-These are proposed capabilities, **not current OpenMW functions**. Calling the
-existing native selection handler blindly is insufficient: it dispatches skill
-progression separately from charging, has no such acknowledgement, and closes
-Training and the underlying dialogue on completion.
-
-## Test boundary
-
-22 local tests pass: blocking reasons, price refresh, input deduplication, repeated
-requests, gold formatting, selection, Escape and reopening. 5,436 C++ price cases
-pass in each Lua runtime; syntax checks pass. Successful purchases, progression
-integration, gold transfers and training rest/time are explicitly **BLOCKED**, not
-counted as passes. See [TESTING.md](TESTING.md) for disposable-save verification
-and the future purchase acceptance gate.
+The Lua tests use deferred API doubles. The pricing harness checks the existing
+formula against a C++ float reference. Both provide local coverage while in-game
+acceptance remains pending. [TESTING.md](TESTING.md)

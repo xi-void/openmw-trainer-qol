@@ -27,7 +27,7 @@ end
 
 local function layout(snapshot, selected, status, actions)
     local children = {
-        text('Training - read-only preview', 30, true),
+        text(snapshot.purchasesEnabled and 'Training - experimental' or 'Training - read-only preview', 30, true),
         text(snapshot.trainerName .. '    |    Gold: ' .. integer(snapshot.gold), 44),
         text('Skill    |    Base level > Next    |    Cost (source-derived)', 28),
     }
@@ -48,7 +48,8 @@ local function layout(snapshot, selected, status, actions)
     end
     children[#children + 1] = text(status or '', 56)
     children[#children + 1] = text('Up/Down: select    |    Enter/E or click: try training    |    Esc: close', 48)
-    local train = text('[ Training unavailable - check / refresh ]', 32, true)
+    local train = text(snapshot.purchasesEnabled and '[ Train selected skill ]'
+        or '[ Training unavailable - check / refresh ]', 32, true)
     train.events = { mouseClick = async:callback(actions.train) }
     children[#children + 1] = train
     local close = text('[ Close ]', 32, true)

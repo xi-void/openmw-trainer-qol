@@ -1,0 +1,393 @@
+-- Engine doubles enforce contexts and defer events, barter/time writes and self stats.
+-- They deliberately do not certify OpenMW's actual scheduling or third-party mods.
+package.path = './?.lua;' .. package.path
+local count = 0
+local S, config, player, trainer, core, types, I, P, G, context
+local function eq(a, b) assert(a == b, tostring(a) .. ' ~= ' .. tostring(b)) end
+local function test(name, fn) fn(); count = count + 1; print('ok - purchase: ' .. name) end
+local key = { UpArrow = 1, DownArrow = 2, Enter = 3, NP_Enter = 4, E = 5, Escape = 6 }
+local ids = { 'z', 'a', 'b', 'c' }
+local function enqueue(target, event, data) S.events[#S.events + 1] = { target, event, data } end
+local function invoke(where, fn, ...)
+    local previous = context
+    context = where
+    local result = fn(...)
+    context = previous
+    return result
+end
+local function deferred(fn) S.actions[#S.actions + 1] = fn end
+local function proxy(values)
+    return setmetatable({}, {
+        __index = function(_, k)
+            local cache = S.cache[values]
+            if cache and cache[k] ~= nil then return cache[k] end
+            return values[k]
+        end,
+        __newindex = function(_, k, v)
+            eq(context, 'player')
+            S.cache[values] = S.cache[values] or {}
+            S.cache[values][k] = v
+        end,
+    })
+end
+local function money()
+    local total = 0
+    for _, stack in ipairs(S.stacks) do total = total + stack.count end
+    return total
+end
+local function stack(n)
+    return { count = n, remove = function(self, amount)
+        eq(context, 'global')
+        S.removes = S.removes + 1
+        if S.failRemove == S.removes then error('injected removal failure') end
+        assert(amount > 0 and amount <= self.count)
+        self.count = self.count - amount
+    end }
+end
+local function text(fragment)
+    for _, item in ipairs(S.window.layout.content[1].content) do
+        if item.props.text:find(fragment, 1, true) then return item end
+    end
+    error('Missing UI text: ' .. fragment)
+end
+local function frame()
+    local events = S.events
+    S.events = {}
+    for _, event in ipairs(events) do
+        local script = event[1] == 'global' and G or P
+        local handler = script.eventHandlers and script.eventHandlers[event[2]]
+        if handler then invoke(event[1], handler, event[3]) end
+    end
+    local actions = S.actions
+    S.actions = {}
+    for _, fn in ipairs(actions) do fn() end
+    for values, cache in pairs(S.cache) do for k, v in pairs(cache) do values[k] = v end end
+    S.cache = {}
+end
+local function drain()
+    for _ = 1, 30 do
+        if #S.events == 0 and #S.actions == 0 then return end
+        frame()
+    end
+    error('Transaction event loop did not settle')
+end
+local function press(code) invoke('player', P.engineHandlers.onKeyPress, { code = code or key.Enter }) end
+local function release(code) invoke('player', P.engineHandlers.onKeyRelease, { code = code or key.Enter }) end
+local function tap(code) press(code); release(code) end
+local function open() invoke('player', S.show, trainer) end
+
+local function setup(purchases)
+    for name in pairs(package.loaded) do
+        if name:match('^scripts%.TrainerQoL%.') then package.loaded[name] = nil end
+    end
+    S = { events = {}, actions = {}, cache = {}, calls = 0, removes = 0, pool = 500,
+        time = 100000, timeCalls = 0, poolCalls = 0, messages = {}, results = {},
+        modes = { 'Dialogue', 'Training' }, skills = {}, npc = {}, valid = true,
+        service = true, attribute = 100, level = { progress = 3 }, attr = { strength = 2 },
+        spec = { combat = 2, magic = 0, stealth = 0 }, role = 'major', fatigue = 75 }
+    S.stacks = { stack(10000) }
+    config = { enabled = true, enablePurchases = purchases ~= false, advanceTrainingTime = false,
+        trainerSkillBasis = 'auto', debug = false }
+    player = { id = 'player', isValid = function() return true end,
+        sendEvent = function(_, event, data)
+            if event == 'TrainerQoL_Result' then S.results[#S.results + 1] = data end
+            enqueue('player', event, data)
+        end }
+    player.object = player
+    trainer = { id = 'trainer', isValid = function() return S.valid end }
+    local records = {}
+    for i, id in ipairs(ids) do
+        records[i] = { id = id, name = id:upper() .. ' skill', attribute = 'strength', specialization = 'combat' }
+        S.skills[id] = { base = 20 + i, progress = 0.75 }
+        S.npc[id] = { base = 90 - i, modified = 90 - i }
+    end
+    core = { API_REVISION = 129, stats = { Skill = { records = records }, Attribute = {
+        records = { { id = 'strength' } }, record = function() return { name = 'Strength' } end } },
+        getGameTime = function() return S.time end,
+        getGMST = function(id) return ({ iTrainingMod = 10, fFatigueBase = 1.25, fFatigueMult = 0.5 })[id] end,
+        sendGlobalEvent = function(event, data) enqueue('global', event, data) end }
+    types = { NPC = { objectIsInstance = function(obj) return obj == trainer end,
+        record = function(obj) eq(obj, trainer); return { name = 'Test trainer', servicesOffered = { Training = S.service } } end,
+        getDisposition = function() return 50 end, stats = { skills = {} } },
+        Actor = { isDead = function(obj) return obj == trainer and S.dead or false end,
+            stats = { attributes = {}, dynamic = { fatigue = function()
+                return { base = 100, modifier = 0, current = S.fatigue }
+            end } },
+            getBarterGold = function(obj) eq(obj, trainer); assert(S.valid, 'trainer gone'); return S.pool end,
+            setBarterGold = function(obj, value)
+                eq(context, 'global'); eq(obj, trainer); assert(S.valid, 'trainer gone')
+                S.poolCalls = S.poolCalls + 1
+                if S.throwPool then error('injected pool error') end
+                deferred(function() if not S.dropPool then S.pool = value end end)
+            end,
+            inventory = function(obj)
+                eq(obj, player)
+                return { countOf = function(_, id) eq(id, 'gold_001'); return money() end,
+                    findAll = function(_, id) eq(id, 'gold_001'); return S.stacks end }
+            end } }
+    -- A proxy must forward writes to the level's progress as well as nested counters.
+    types.Actor.stats.level = function(obj)
+        eq(obj, player)
+        local level = context == 'player' and proxy(S.level) or S.level
+        return setmetatable({}, { __index = function(_, k)
+            if k == 'skillIncreasesForAttribute' then return context == 'player' and proxy(S.attr) or S.attr end
+            if k == 'skillIncreasesForSpecialization' then return context == 'player' and proxy(S.spec) or S.spec end
+            return level[k]
+        end, __newindex = function(_, k, v) level[k] = v end })
+    end
+    for _, id in ipairs(ids) do
+        local skillId = id
+        types.NPC.stats.skills[id] = function(obj)
+            if obj ~= player then return S.npc[skillId] end
+            return context == 'player' and proxy(S.skills[skillId]) or S.skills[skillId]
+        end
+    end
+    types.NPC.stats.skills.mercantile = function() return { modified = 40 } end
+    for _, id in ipairs({ 'luck', 'personality' }) do types.Actor.stats.attributes[id] = function() return { modified = 40 } end end
+    types.Actor.stats.attributes.strength = function() return { modified = S.attribute } end
+    I = { UI = { version = 3, MODE = { Training = 'Training' }, modes = S.modes,
+        getMode = function() return S.modes[#S.modes] end,
+        registerWindow = function(_, show, hide) S.show, S.hide = show, hide end,
+        removeMode = function()
+            for i = #S.modes, 1, -1 do if S.modes[i] == 'Training' then table.remove(S.modes, i) end end
+            S.hide()
+        end }, MWUI = { templates = { textHeader = {}, textNormal = {}, boxSolid = {} } },
+        SkillProgression = { version = 2, SKILL_INCREASE_SOURCES = { Trainer = 'trainer' } } }
+    I.SkillProgression.skillLevelUp = function(id, source)
+        eq(context, 'player'); eq(source, 'trainer')
+        S.calls, S.lastSkill, S.source = S.calls + 1, id, source
+        if S.veto then return end
+        if S.throwBefore then error('injected progression error') end
+        local skill = types.NPC.stats.skills[id](player)
+        local level = types.Actor.stats.level(player)
+        skill.base = skill.base + (S.increase or 1)
+        level.progress = level.progress + (S.role == 'misc' and 0 or (S.role == 'minor' and 2 or 1))
+        level.skillIncreasesForAttribute.strength = level.skillIncreasesForAttribute.strength + 1
+        level.skillIncreasesForSpecialization.combat = level.skillIncreasesForSpecialization.combat + 1
+        if S.throwAfter then error('injected partial progression error') end
+    end
+    package.loaded['scripts.TrainerQoL.config'] = config
+    package.loaded['openmw.core'], package.loaded['openmw.types'] = core, types
+    package.loaded['openmw.interfaces'], package.loaded['openmw.self'] = I, player
+    package.loaded['openmw.input'] = { KEY = key, isKeyPressed = function() return false end }
+    package.loaded['openmw.async'] = { callback = function(_, fn) return fn end }
+    package.loaded['openmw.util'] = { vector2 = function(x, y) return { x, y } end }
+    package.loaded['openmw.ui'] = { TYPE = { Text = 'Text', Flex = 'Flex', Container = 'Container' },
+        content = function(x) return x end, showMessage = function(msg) S.messages[#S.messages + 1] = msg end,
+        create = function(layout)
+            S.window = { layout = layout, update = function(self) assert(not self.destroyed) end,
+                destroy = function(self) self.destroyed = true end }
+            return S.window
+        end }
+    package.loaded['openmw.world'] = { players = { player },
+        createObject = function(id, amount)
+            eq(context, 'global'); eq(id, 'gold_001')
+            if S.throwRefund then error('injected refund error') end
+            return { moveInto = function(_, obj)
+                eq(context, 'global'); eq(obj, player)
+                deferred(function() if not S.dropRefund then S.stacks[#S.stacks + 1] = stack(amount) end end)
+            end }
+        end,
+        advanceTime = function(hours)
+            eq(context, 'global'); eq(hours, 2); S.timeCalls = S.timeCalls + 1
+            if S.throwTime then error('injected time error') end
+            deferred(function() if not S.dropTime then S.time = S.time + hours * 3600 end end)
+        end }
+    P = invoke('player', dofile, 'scripts/TrainerQoL/player.lua')
+    G = invoke('global', dofile, 'scripts/TrainerQoL/global.lua')
+    open()
+end
+local function purchase(code) tap(code); drain() end
+local function last() return S.results[#S.results] end
+local function unchanged()
+    eq(money(), 10000); eq(S.pool, 500); eq(S.skills.z.base, 21)
+    eq(S.skills.z.progress, 0.75); eq(S.level.progress, 3); eq(S.attr.strength, 2); eq(S.time, 100000)
+end
+
+test('valid purchase verifies deferred payment and applied progression', function()
+    setup(); tap(); eq(S.calls, 0); frame(); eq(money(), 9790); eq(S.pool, 710); eq(S.calls, 0)
+    frame(); eq(S.calls, 0); frame(); eq(S.calls, 1); eq(S.skills.z.base, 22)
+    drain(); eq(last().success, true); eq(S.level.progress, 4); eq(S.attr.strength, 3)
+    eq(S.spec.combat, 3); eq(S.skills.z.progress, 0.75); eq(S.source, 'trainer')
+    eq(S.timeCalls, 0); eq(S.fatigue, 75); eq(S.window.destroyed, nil)
+    text('> Z skill'); text('22 > 23'); text('Gold: 9790')
+end)
+test('consecutive Enter and E purchases retain selection and recalculate prices', function()
+    setup(); tap(key.DownArrow); purchase(key.E); text('> A skill')
+    eq(money(), 9780); eq(S.skills.a.base, 23)
+    purchase(key.Enter); eq(money(), 9550); eq(S.skills.a.base, 24); eq(S.calls, 2); text('> A skill')
+end)
+test('mouse row and button share the same purchase path', function()
+    setup(); invoke('player', text('B skill').events.mouseClick); drain()
+    eq(S.skills.b.base, 24); eq(S.lastSkill, 'b'); text('> B skill')
+    invoke('player', text('[ Train selected').events.mouseClick); drain(); eq(S.skills.b.base, 25)
+end)
+test('keyboard routes, hold and overlapping mouse requests cannot duplicate', function()
+    setup(); press(key.E); press(key.E)
+    invoke('player', S.window.layout.events.keyPress, { code = key.E })
+    invoke('player', text('[ Train selected').events.mouseClick)
+    press(key.Enter); drain(); eq(S.calls, 1)
+    press(key.E); drain(); eq(S.calls, 1)
+    release(key.E); release(key.Enter); purchase(key.E); eq(S.calls, 2)
+end)
+test('duplicate request, grant, step and result messages do not repeat mutations', function()
+    setup(); tap()
+    local request = S.events[1]; S.events[#S.events + 1] = request
+    frame(); local step = S.events[1]; S.events[#S.events + 1] = step
+    frame(); local grant = S.events[1]; S.events[#S.events + 1] = grant
+    drain(); eq(S.calls, 1); eq(money(), 9790)
+    enqueue(request[1], request[2], request[3]); enqueue(grant[1], grant[2], grant[3]); drain()
+    eq(S.calls, 1); eq(money(), 9790)
+end)
+test('insufficient gold does not queue a purchase', function()
+    setup(); S.stacks = { stack(209) }; open(); purchase()
+    eq(money(), 209); eq(S.calls, 0); eq(S.pool, 500); text('Insufficient gold')
+end)
+test('gold is revalidated globally immediately before payment', function()
+    setup(); tap(); S.stacks = { stack(10) }; drain()
+    eq(money(), 10); eq(S.calls, 0); eq(S.pool, 500); eq(last().code, 'insufficient_gold')
+end)
+test('trainer cap rejects without mutations', function()
+    setup(); S.skills.z.base = 89; open(); purchase(); eq(S.calls, 0); eq(money(), 10000); text('cannot increase')
+end)
+test('modified governing attribute is enforced', function()
+    setup(); S.attribute = 21; open(); purchase(); unchanged(); eq(S.calls, 0); text('governing attribute')
+end)
+test('maximum skill and fractional overshoot are blocked', function()
+    for _, value in ipairs({ 100, 99.5 }) do
+        setup(); S.skills.z.base = value; open(); purchase(); eq(S.calls, 0); eq(money(), 10000); text('Maximum skill')
+    end
+end)
+test('invalid, disabled, dead and non-service trainers are rejected globally', function()
+    for _, field in ipairs({ 'valid', 'dead', 'service' }) do
+        setup(); tap(); S[field] = field == 'dead'; drain(); eq(S.calls, 0); eq(money(), 10000)
+        eq(last().code, 'trainer_unavailable')
+    end
+    setup(); tap(); trainer.enabled = false; drain()
+    eq(S.calls, 0); eq(money(), 10000); eq(last().code, 'trainer_unavailable')
+end)
+test('a non-offered skill cannot be purchased through the coordinator', function()
+    setup(); tap(); S.events[1][3].skillId = 'c'; drain(); unchanged(); eq(last().code, 'skill_unavailable')
+end)
+test('changed quotes require another deliberate request', function()
+    setup(); S.skills.z.base = 22; purchase(); eq(S.calls, 0); text('Review the refreshed price')
+    purchase(); eq(S.calls, 1); eq(money(), 9780)
+    setup(); tap(); S.skills.z.base = 22; drain(); eq(S.calls, 0); eq(last().code, 'quote_changed')
+end)
+test('eligibility changes after reservation cause a refund', function()
+    setup(); tap(); frame(); S.attribute = 21; drain(); unchanged(); eq(S.calls, 0); eq(last().success, false)
+end)
+test('zero-price training does not remove a zero-count stack or credit money', function()
+    setup(); S.skills.z.base = 0; open(); purchase(); eq(S.skills.z.base, 1); eq(money(), 10000)
+    eq(S.removes, 0); eq(S.poolCalls, 0)
+end)
+test('multiple gold stacks pay the exact total', function()
+    setup(); S.stacks = { stack(100), stack(100), stack(9800) }; purchase()
+    eq(money(), 9790); eq(S.removes, 3); eq(S.pool, 710)
+end)
+test('a partial multi-stack removal failure refunds earlier removals', function()
+    setup(); S.stacks = { stack(100), stack(9900) }; S.failRemove = 2
+    purchase(); unchanged(); eq(S.calls, 0); eq(last().success, false)
+end)
+test('a synchronous merchant credit error compensates payment', function()
+    setup(); S.throwPool = true; purchase(); unchanged(); eq(S.calls, 0); eq(last().success, false)
+end)
+test('merchant pool overflow is rejected before charging', function()
+    setup(); S.pool = 2147483647; purchase()
+    eq(money(), 10000); eq(S.pool, 2147483647); eq(S.calls, 0); eq(last().code, 'transaction_error')
+end)
+test('a deferred merchant credit failure prevents progression', function()
+    setup(); S.dropPool = true; purchase(); unchanged(); eq(S.calls, 0); eq(last().fault, true)
+end)
+test('trainer loss during payment still refunds player money', function()
+    setup(); tap(); frame(); S.valid = false; drain(); eq(money(), 10000); eq(S.calls, 0); eq(last().fault, true)
+end)
+test('progression veto refunds payment without progression', function()
+    setup(); S.veto = true; purchase(); unchanged(); eq(S.calls, 1); eq(last().success, false)
+end)
+test('progression errors before and after writes compensate known fields', function()
+    for _, flag in ipairs({ 'throwBefore', 'throwAfter' }) do
+        setup(); S[flag] = true; purchase(); unchanged(); eq(S.calls, 1); eq(S.spec.combat, 2)
+        eq(last().success, false)
+    end
+end)
+test('a custom two-level increase is compensated, never called again', function()
+    setup(); S.increase = 2; purchase(); unchanged(); eq(S.calls, 1); eq(last().success, false)
+end)
+test('major, minor and miscellaneous progress comes from the progression interface', function()
+    for role, expected in pairs({ major = 4, minor = 5, misc = 3 }) do
+        setup(); S.role = role; purchase(); eq(S.level.progress, expected); eq(S.attr.strength, 3); eq(S.calls, 1)
+    end
+end)
+test('instant training never advances time or regenerates fatigue', function()
+    setup(); for _ = 1, 3 do purchase() end
+    eq(S.time, 100000); eq(S.timeCalls, 0); eq(S.fatigue, 75)
+end)
+test('optional training advances two hours exactly once per session', function()
+    setup(); config.advanceTrainingTime = true; purchase(); eq(S.time, 107200); eq(S.timeCalls, 1)
+    purchase(key.E); eq(S.time, 114400); eq(S.timeCalls, 2); eq(S.calls, 2); eq(S.fatigue, 75)
+end)
+test('optional time failure reports paid/applied training and stops retry', function()
+    setup(); config.advanceTrainingTime = true; S.dropTime = true; purchase()
+    eq(S.skills.z.base, 22); eq(money(), 9790); eq(last().fault, true); eq(last().code, 'time_failed')
+    purchase(); eq(S.calls, 1); eq(S.timeCalls, 1)
+end)
+test('a synchronous optional time error never retries an already applied skill', function()
+    setup(); config.advanceTrainingTime = true; S.throwTime = true; purchase()
+    eq(S.calls, 1); eq(S.skills.z.base, 22); eq(money(), 9790); eq(last().fault, true)
+    purchase(); eq(S.calls, 1); eq(S.timeCalls, 1)
+end)
+test('refund failure is visible and further purchases are stopped', function()
+    setup(); S.veto, S.dropRefund = true, true; purchase(); eq(last().fault, true)
+    local before = S.calls; purchase(); eq(S.calls, before); text('Purchases stopped')
+end)
+test('foreign pool changes are not overwritten during compensation', function()
+    setup(); S.veto = true; tap(); frame(); frame(); frame(); S.pool = 999; drain()
+    eq(S.pool, 999); eq(money(), 10000); eq(last().fault, true)
+end)
+test('read-only mode causes no payment, progression, event or time mutations', function()
+    setup(false); config.advanceTrainingTime = true
+    for _ = 1, 3 do purchase(key.E) end
+    unchanged(); eq(S.calls, 0); eq(S.removes, 0); eq(S.poolCalls, 0); eq(S.timeCalls, 0)
+    eq(next(G), nil); text('read-only preview')
+end)
+test('Escape before reservation cancels and returns to dialogue', function()
+    setup(); tap(); tap(key.Escape); drain(); unchanged(); eq(S.calls, 0)
+    eq(#S.modes, 1); eq(S.modes[1], 'Dialogue'); assert(S.window.destroyed)
+end)
+test('Escape while grant is queued refunds without invoking progression', function()
+    setup(); tap(); frame(); frame(); tap(key.Escape); drain(); unchanged(); eq(S.calls, 0)
+end)
+test('Escape after progression allows completion once and reports the result', function()
+    setup(); tap(); frame(); frame(); frame(); tap(key.Escape); drain()
+    eq(S.calls, 1); eq(money(), 9790); eq(last().success, true); eq(#S.messages, 1)
+end)
+test('closing and reopening while pending cannot start an overlapping session', function()
+    setup(); tap(); frame(); tap(key.Escape); S.modes[2] = 'Training'; open(); tap(key.E); drain()
+    eq(S.calls, 0); unchanged(); purchase(); eq(S.calls, 1)
+end)
+test('stable save/load preserves request IDs and permits the next purchase', function()
+    setup(); purchase()
+    local pd = invoke('player', P.engineHandlers.onSave)
+    local gd = invoke('global', G.engineHandlers.onSave)
+    P = invoke('player', dofile, 'scripts/TrainerQoL/player.lua')
+    G = invoke('global', dofile, 'scripts/TrainerQoL/global.lua')
+    invoke('player', P.engineHandlers.onLoad, pd); invoke('global', G.engineHandlers.onLoad, gd)
+    open(); purchase(); eq(S.calls, 2); eq(S.skills.z.base, 23); eq(last().id, 2)
+end)
+test('save/load during a pending transaction never replays a skill grant', function()
+    setup(); tap(); frame()
+    local pd = invoke('player', P.engineHandlers.onSave)
+    local gd = invoke('global', G.engineHandlers.onSave)
+    P = invoke('player', dofile, 'scripts/TrainerQoL/player.lua')
+    G = invoke('global', dofile, 'scripts/TrainerQoL/global.lua')
+    invoke('player', P.engineHandlers.onLoad, pd); invoke('global', G.engineHandlers.onLoad, gd)
+    invoke('global', G.engineHandlers.onPlayerAdded, player)
+    open(); drain(); purchase(); eq(S.calls, 0); text('Save loaded during pending training')
+end)
+test('stale UI callbacks from before closing cannot purchase after reopening', function()
+    setup(); local callback = text('A skill').events.mouseClick
+    tap(key.Escape); S.modes[2] = 'Training'; open(); invoke('player', callback); drain(); unchanged(); eq(S.calls, 0)
+end)
+print(count .. ' purchase tests passed (deferred API doubles; not in-game validation).')
+return count

@@ -106,9 +106,9 @@ local reasons = {
 
 local function faultMessage(reason)
     if reason:find('Save loaded during pending training.', 1, true) then
-        return 'Training was interrupted in this save. Load a save from before the purchase to continue.'
+        return 'Training was interrupted.\nLoad a pre-training save.'
     end
-    return 'Training may be incomplete. Purchases are stopped. Check your skill and gold, then load a save from before the purchase.'
+    return 'Training may be partial.\nLoad a pre-training save.'
 end
 
 local function rowMessage(row)
@@ -158,7 +158,8 @@ local function build(actions)
 
     local purse = label('gold', width, line)
     purse.template = templates.textHeader
-    local status = label('status', width, 0)
+    -- Keep room for wrapped feedback and recovery instructions even when empty.
+    local status = label('status', width, 2 * line)
     local footer, train = buildFooter(width, font, line, actions)
 
     local column = flex('training', false, {
@@ -204,10 +205,6 @@ local function build(actions)
         local blocked = rowMessage(snapshot.rows[selected])
         if message == 'Training completed.' and blocked then message = message .. ' ' .. blocked end
         status.props.text = (fault and faultMessage(fault)) or message or notice or blocked or ''
-        -- Critical messages need room for recovery instructions.
-        local lines = status.props.text == '' and 0 or (fault and (width < 350 and 5 or 4) or 2)
-        status.props.size = v(width, lines * line)
-        status.props.visible = lines > 0
     end
     return layout, update
 end

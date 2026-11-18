@@ -1,0 +1,8 @@
+
+# Third-party reference material
+/references/quicktrain/
+
+# Local files
+*.log
+.DS_Store
+__MACOSX/

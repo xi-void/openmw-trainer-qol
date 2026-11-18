@@ -103,7 +103,10 @@ local function setup(purchases)
     end
     core = { API_REVISION = 129, stats = { Skill = { records = records }, Attribute = {
         records = { { id = 'strength' } }, record = function() return { name = 'Strength' } end } },
-        getGameTime = function() return S.time end,
+        getGameTime = function()
+            if S.throwClockRead then error('injected clock read error') end
+            return S.time
+        end,
         getGMST = function(id) return ({ iTrainingMod = 10, fFatigueBase = 1.25, fFatigueMult = 0.5 })[id] end,
         sendGlobalEvent = function(event, data) enqueue('global', event, data) end }
     types = { NPC = { objectIsInstance = function(obj) return obj == trainer end,
@@ -327,15 +330,47 @@ test('optional training advances two hours exactly once per session', function()
     setup(); config.advanceTrainingTime = true; purchase(); eq(S.time, 107200); eq(S.timeCalls, 1)
     purchase(key.E); eq(S.time, 114400); eq(S.timeCalls, 2); eq(S.calls, 2); eq(S.fatigue, 75)
 end)
-test('optional time failure reports paid/applied training and stops retry', function()
+test('an inconclusive clock observation never fails or blocks a paid purchase', function()
     setup(); config.advanceTrainingTime = true; S.dropTime = true; purchase()
-    eq(S.skills.z.base, 22); eq(money(), 9790); eq(last().fault, true); eq(last().code, 'time_failed')
-    purchase(); eq(S.calls, 1); eq(S.timeCalls, 1)
+    eq(S.time, 100000); eq(S.skills.z.base, 22); eq(money(), 9790)
+    eq(last().success, true); eq(last().fault, false); eq(S.timeCalls, 1)
+    S.dropTime = false; purchase(); eq(S.calls, 2); eq(S.timeCalls, 2); eq(S.time, 107200)
 end)
-test('a synchronous optional time error never retries an already applied skill', function()
+test('a full advance plus incidental clock movement is still successful', function()
+    setup(); config.advanceTrainingTime = true; tap()
+    for _ = 1, 4 do frame() end
+    eq(S.time, 107200); eq(#S.results, 0) -- Advance is applied. Observation is queued.
+    S.time = S.time + 3
+    drain(); eq(last().success, true); eq(last().fault, false); eq(S.timeCalls, 1)
+    purchase(key.E); eq(S.calls, 2); eq(S.timeCalls, 2); eq(S.time, 114403)
+end)
+test('failed clock reads still allow the two-hour advance and purchase result', function()
+    setup(); config.advanceTrainingTime = true; S.throwClockRead = true; purchase()
+    eq(last().success, true); eq(last().fault, false); eq(S.time, 107200); eq(S.timeCalls, 1)
+end)
+test('a synchronous optional time error preserves training and allows another purchase', function()
     setup(); config.advanceTrainingTime = true; S.throwTime = true; purchase()
-    eq(S.calls, 1); eq(S.skills.z.base, 22); eq(money(), 9790); eq(last().fault, true)
-    purchase(); eq(S.calls, 1); eq(S.timeCalls, 1)
+    eq(S.calls, 1); eq(S.skills.z.base, 22); eq(money(), 9790)
+    eq(last().success, true); eq(last().fault, false); text('optional time advance reported an error')
+    eq(S.timeCalls, 1); eq(S.time, 100000)
+    S.throwTime = false; purchase(); eq(S.calls, 2); eq(S.timeCalls, 2); eq(S.time, 107200)
+end)
+test('loading clears only the legacy clock lockout and preserves request IDs', function()
+    local oldFault = 'Training was paid and applied, but the two-hour clock advance could not be verified.'
+        .. ' Purchases stopped; load a save from before this transaction.'
+    setup()
+    invoke('player', P.engineHandlers.onLoad, { sequence = 8, fault = oldFault })
+    invoke('global', G.engineHandlers.onLoad, { lastId = 8, fault = oldFault,
+        lastResult = { id = 8, code = 'time_failed', success = false, fault = true, reason = oldFault } })
+    invoke('global', G.engineHandlers.onPlayerAdded, player)
+    drain(); eq(S.calls, 0); eq(#S.results, 0)
+    purchase(); eq(last().id, 9); eq(last().success, true); eq(S.calls, 1)
+    local genuineFault = 'Compensation could not be verified.'
+    setup()
+    invoke('player', P.engineHandlers.onLoad, { fault = genuineFault })
+    invoke('global', G.engineHandlers.onLoad, { fault = genuineFault })
+    invoke('global', G.engineHandlers.onPlayerAdded, player)
+    drain(); purchase(); eq(S.calls, 0); text(genuineFault)
 end)
 test('refund failure is visible and further purchases are stopped', function()
     setup(); S.veto, S.dropRefund = true, true; purchase(); eq(last().fault, true)

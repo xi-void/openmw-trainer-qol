@@ -200,6 +200,7 @@ return {
         onLoad = function(data)
             data = data or {}
             sequence, pending, fault = data.sequence or 0, nil, data.fault
+            if backend.isLegacyClockFault(fault) then fault = nil end
             if data.pending then fault = 'Save loaded during pending training. Load a pre-training save before purchasing.' end
         end,
     },

@@ -6,4 +6,7 @@ return {
     error = function(message)
         print('[TrainerQoL] ERROR: ' .. message)
     end,
+    warn = function(message)
+        print('[TrainerQoL] WARNING: ' .. message)
+    end,
 }

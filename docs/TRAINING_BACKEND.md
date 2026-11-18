@@ -20,8 +20,9 @@ intentionally skips rest. Disposable-save verification remains pending.
    Trainer-source progression once and checks for exactly one level.
 4. The global script compares applied progression with the player's acknowledged
    skill, XP, level progress and attribute/specialization counters. It checks
-   payment again and optionally advances world time by two hours. The player
-   refreshes the same window and selected skill after the result.
+   payment again and optionally requests a two-hour world time advance. After
+   sampling the clock on the next event batch, the player refreshes the same
+   window and selected skill. The observed clock delta is advisory.
 5. Escape returns to dialogue. Closing before the progression call cancels
    it and triggers a refund when payment was already reserved. Closing after
    progression leaves the queued purchase to finish and shows its result
@@ -40,8 +41,10 @@ the selected skill, its fractional XP, level progress, and the attribute and
 specialization counters. The global script refunds gold and restores the barter
 pool when observed balances make that compensation safe. It checks the resulting
 state. Unexpected balances, failed compensation and ambiguous results can disable
-further purchases for the save. A clock-advance failure after a verified session
-keeps the paid skill increase and reports the fault.
+further purchases for the save. An error from the optional time call is reported
+alongside a successful purchase once payment and progression are verified. An
+inconclusive clock sample goes to the log. Loading a save clears the old
+clock-only lockout while preserving other transaction faults and request IDs.
 
 The APIs apply some writes later and supply no shared commit or rollback.
 Arbitrary handler side effects, unrelated mutations and interruptions can

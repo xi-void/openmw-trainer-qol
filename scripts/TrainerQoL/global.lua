@@ -40,9 +40,10 @@ local function fail(reason, critical)
     defer('refund') -- Let queued financial actions settle before compensating them.
 end
 
-local function trained()
+local function trained(note)
     local level = string.format('%.2f', tx.before.base + 1):gsub('0+$', ''):gsub('%.$', '')
-    finish(true, 'trained', string.format('Trained %s to %s for %.0f gold.', tx.skillName, level, tx.price))
+    local summary = string.format('Trained %s to %s for %.0f gold.', tx.skillName, level, tx.price)
+    finish(true, 'trained', note and (summary .. ' ' .. note) or summary)
 end
 
 local function step(data)
@@ -92,10 +93,19 @@ local function step(data)
         finish(false, 'transaction_failed', tx.reason .. (restored and ' Payment restored.' or ' Compensation could not be verified.'),
             tx.critical or not restored)
     elseif phase == 'time' then
-        local elapsed = core.getGameTime() - tx.timeBefore
-        if math.abs(elapsed - 7200) > 1 then
-            finish(false, 'time_failed', 'Training was paid and applied, but the two-hour clock advance could not be verified.', true)
-        else trained() end
+        -- The next event batch normally observes the queued advance. This shared
+        -- clock can also move for other reasons and gives no per-action result.
+        local ok, after = pcall(core.getGameTime)
+        if ok and type(after) == 'number' and type(tx.timeBefore) == 'number' then
+            local elapsed = after - tx.timeBefore
+            local observation = string.format('Request %d clock delta: %.3f s (before %.3f, after %.3f, requested 7200 s).',
+                tx.id, elapsed, tx.timeBefore, after)
+            if math.abs(elapsed - 7200) <= 1 then log.debug(observation)
+            else log.warn(observation) end
+        else
+            log.warn('Request ' .. tx.id .. ': could not sample the clock after requesting advancement.')
+        end
+        trained()
     end
 end
 
@@ -162,9 +172,18 @@ local function progressResult(data)
         return finish(false, 'payment_changed', 'The skill increased, but payment changed before completion.', true)
     end
     if config.advanceTrainingTime then
-        tx.timeBefore = core.getGameTime()
-        world.advanceTime(2)
-        defer('time')
+        local sampled, before = pcall(core.getGameTime)
+        if sampled then tx.timeBefore = before end
+        local queued, err = pcall(world.advanceTime, 2)
+        if not queued then
+            log.warn('Request ' .. tx.id .. ': time advance reported an error: ' .. tostring(err))
+            return trained('The optional time advance reported an error.')
+        end
+        local scheduled, scheduleError = pcall(defer, 'time')
+        if not scheduled then
+            log.warn('Request ' .. tx.id .. ': could not schedule clock observation: ' .. tostring(scheduleError))
+            return trained()
+        end
     else trained() end
 end
 
@@ -210,6 +229,10 @@ return {
             data = data or {}
             lastId, lastResult, tx = data.lastId or 0, data.lastResult, nil
             fault = data.fault
+            if backend.isLegacyClockFault(fault) then
+                fault = nil
+                if lastResult and lastResult.code == 'time_failed' then lastResult = nil end
+            end
             if data.pending then
                 fault = 'Save loaded during pending training. Purchases stopped; load a save from before that transaction.'
             end

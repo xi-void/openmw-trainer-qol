@@ -60,9 +60,8 @@ gold and trainer pool. Compensation does not undo messages, sounds, achievements
 or arbitrary third-party changes. It avoids overwriting balances that visibly
 diverged and stops purchases if it cannot verify recovery. A save or interruption
 between phases can retain partial changes. Use a save from before the attempt if
-a transaction stalls or reports a fault. If time advancement fails after verified
-payment and progression, the purchased skill stays applied and the mod reports the
-failure without retrying.
+a transaction stalls or reports a payment or progression fault. An optional
+clock error leaves verified purchases successful and is reported separately.
 
 Content mod trainers use the same live NPC data, including autocalculated skills.
 Tamriel Rebuilt and custom progression handlers still need in-game verification.
@@ -79,9 +78,21 @@ When true, a confirmed purchase calls `world.advanceTime(2)` once. That API
 advances calendar and weather, fast-forwards AI, and uses the world's normal
 time-advance effects including loaded-item recharge. It does not call
 `MechanicsManager::rest(2, false)`. Fatigue regeneration and the native rest
-pass for active effects, deaths and summons are omitted. The clock check expects
-7,200 seconds with one second of tolerance for observation and normal clock
-movement. Verify the delta while Training keeps the world paused.
+pass for active effects, deaths and summons are omitted.
+
+The binding queues the advance in the engine's synchronized action phase.
+TrainerQoL samples the clock before queuing the action and in the following
+regular Lua event batch. Normal frame ordering applies the action before that
+second sample, but the shared clock can also include unpaused time and script
+changes between readings. There is no per-action result in the API. TrainerQoL
+logs both samples and their delta at debug level, or at warning level when the
+delta differs from 7,200 seconds by more than one second. These readings do not
+gate verified payment and progression. An immediate API error also appears in
+the purchase message. Neither case retries the advance. For a manual comparison,
+read the clock while Training keeps the world paused.
+
+[Engine synchronization and clock updates](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/apps/openmw/engine.cpp#L226-L265) ·
+[Lua event batching](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/apps/openmw/mwlua/luamanagerimp.cpp#L245-L261) ·
 [World binding](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/apps/openmw/mwlua/worldbindings.cpp#L74-L82) ·
 [Native world advancement](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/apps/openmw/mwworld/worldimp.cpp#L787) ·
 [Native rest](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/apps/openmw/mwmechanics/actors.cpp#L1876-L1918)

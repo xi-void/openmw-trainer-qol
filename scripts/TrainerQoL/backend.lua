@@ -1,9 +1,15 @@
--- Shared read-only validation; mutations belong to the transaction coordinator.
+-- Shared validation and save compatibility. Mutations belong to the coordinator.
 local model = require('scripts.TrainerQoL.model')
 local log = require('scripts.TrainerQoL.log')
 local config = require('scripts.TrainerQoL.config')
 local M = {}
 local missing = 'Read-only preview: enablePurchases is disabled.'
+
+-- Older builds persisted this clock-only warning as a transaction fault.
+function M.isLegacyClockFault(fault)
+    return fault == 'Training was paid and applied, but the two-hour clock advance could not be verified.'
+        .. ' Purchases stopped; load a save from before this transaction.'
+end
 
 local function eligibility(row, gold)
     if row.current + 1 > 100 then return 'maximum', 'Maximum skill level is 100.' end

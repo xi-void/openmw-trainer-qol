@@ -93,7 +93,7 @@ and clock before and after.
 | Maximum | Set the offered skill to 100 on a disposable character. Expect the maximum reason and no preview of 101. |
 | Refusal or unavailable trainer | Confirm a non-trainer or an NPC refusing service cannot enter Training. If a mod invalidates the target mid-session, expect rejection or a visible transaction failure. |
 | Preview | Quit and restart with `enablePurchases = false`. Enter, E and mouse should refresh the read-only view without changes. |
-| Clock option | Quit and restart with `enablePurchases = true` and `advanceTrainingTime = true`. Reload the baseline, buy twice, measure a 7,200-second delta for each paused session and confirm no training-rest regeneration. Repeat across midnight on a separate copy. |
+| Clock option | Quit and restart with `enablePurchases = true`, `advanceTrainingTime = true` and `debug = true`. Reload the baseline, buy twice, measure a 7,200-second delta for each paused session and confirm no training-rest regeneration. Repeat across midnight on a separate copy. Check `openmw.log` for both clock samples and confirm observation warnings leave the purchase successful and the next purchase available. |
 | Content trainer | Repeat the one-purchase and consecutive tests on an actual Tamriel Rebuilt trainer with the same content setup for the native and custom comparisons. |
 
 If you use the legacy console to set up cap fixtures, verify the actual base

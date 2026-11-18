@@ -114,9 +114,10 @@ package.loaded['openmw.interfaces'] = {
     SkillProgression = { skillLevelUp = function() error('Skill increase attempted') end },
 }
 package.loaded['openmw.ui'] = {
-    TYPE = { Container = 'Container', Flex = 'Flex', Text = 'Text', Widget = 'Widget' },
+    TYPE = { Container = 'Container', Flex = 'Flex', Text = 'Text', Widget = 'Widget', Image = 'Image' },
     ALIGNMENT = { Start = 'Start', Center = 'Center', End = 'End' },
-        layers = { indexOf = function() return 1 end, { size = { x = 800 } } },
+    layers = { indexOf = function() return 1 end, { size = { x = 800 } } },
+    texture = function(options) return options end,
     content = function(items) return items end,
     create = function(layout)
         local element = { layout = layout, updates = 0 }

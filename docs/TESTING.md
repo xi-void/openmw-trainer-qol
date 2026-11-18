@@ -53,6 +53,19 @@ python3 tests/check_pricing.py
 OpenMW 0.51 exposes shared mouse/keyboard focus events. The window uses a
 persistent selection marker and does not apply separate hover styling.
 
+### Footer fit check
+
+1. With purchases enabled, open Ajira's Training window at **800×600**.
+   Confirm there are two native arrow icons followed by **Select**, then
+   **Enter / E: Train** and **Esc: Close**. All three hints should fit on one
+   line at normal GUI scale and font size, with space below the text.
+2. Select a blocked row so a status message appears. Confirm the footer and
+   bottom border stay clear. Click the Train and Close hints as well as using
+   their keys to check both input paths.
+3. Repeat at **1024×768**. If you use a larger font or GUI scale, reopen
+   Training with that setting. In a narrow layout, Select and Close share the
+   first line and Train gets its own line. Each hint stays on a single line.
+
 ## Create and measure a baseline
 
 1. Use official OpenMW 0.51.0 with the usual Morrowind data and scripts. Disable

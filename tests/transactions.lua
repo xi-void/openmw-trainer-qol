@@ -74,7 +74,7 @@ local function release(code) invoke('player', P.engineHandlers.onKeyRelease, { c
 local function tap(code) press(code); release(code) end
 local function open() invoke('player', S.show, trainer) end
 
-local function setup(purchases, viewportWidth)
+local function setup(purchases, viewportWidth, fontSize)
     for name in pairs(package.loaded) do
         if name:match('^scripts%.TrainerQoL%.') then package.loaded[name] = nil end
     end
@@ -152,7 +152,8 @@ local function setup(purchases, viewportWidth)
         removeMode = function()
             for i = #S.modes, 1, -1 do if S.modes[i] == 'Training' then table.remove(S.modes, i) end end
             S.hide()
-        end }, MWUI = { templates = { textHeader = {}, textNormal = {}, boxSolid = {} } },
+        end }, MWUI = { templates = { textHeader = {}, textNormal = { props = { textSize = fontSize or 16 } },
+            boxSolid = {} } },
         SkillProgression = { version = 2, SKILL_INCREASE_SOURCES = { Trainer = 'trainer' } } }
     I.SkillProgression.skillLevelUp = function(id, source)
         eq(context, 'player'); eq(source, 'trainer')
@@ -173,9 +174,11 @@ local function setup(purchases, viewportWidth)
     package.loaded['openmw.input'] = { KEY = key, isKeyPressed = function() return false end }
     package.loaded['openmw.async'] = { callback = function(_, fn) return fn end }
     package.loaded['openmw.util'] = { vector2 = function(x, y) return { x = x, y = y } end }
-    package.loaded['openmw.ui'] = { TYPE = { Text = 'Text', Flex = 'Flex', Container = 'Container', Widget = 'Widget' },
+    package.loaded['openmw.ui'] = { TYPE = { Text = 'Text', Flex = 'Flex', Container = 'Container',
+        Widget = 'Widget', Image = 'Image' },
         ALIGNMENT = { Start = 'Start', Center = 'Center', End = 'End' },
         layers = { indexOf = function() return 1 end, { size = { x = viewportWidth or 800 } } },
+        texture = function(options) return options end,
         content = function(x) return x end, showMessage = function(msg) S.messages[#S.messages + 1] = msg end,
         create = function(layout)
             S.window = { layout = layout, update = function(self) assert(not self.destroyed) end,
@@ -206,6 +209,44 @@ local function unchanged()
     eq(money(), 10000); eq(S.pool, 500); eq(S.skills.z.base, 21)
     eq(S.skills.z.progress, 0.75); eq(S.level.progress, 3); eq(S.attr.strength, 2); eq(S.time, 100000)
 end
+
+test('footer uses one padded, unwrapped line at 800 and 1024 with 18-pixel type', function()
+    for _, width in ipairs({ 800, 1024 }) do
+        setup(true, width, 18)
+        local root = S.window.layout
+        local controls = layout.named(root, 'controls')
+        eq(controls.props.horizontal, true)
+        assert(controls.props.size.y > 18)
+        eq(controls.content[2].external.grow, 1)
+        eq(controls.content[4].external.grow, 1)
+        local direction = layout.named(controls, 'direction')
+        assert(direction.content[1].props.resource.path:find('_up.dds', 1, true))
+        assert(direction.content[2].props.resource.path:find('_down.dds', 1, true))
+        for name, caption in pairs({ move = 'Select', train = 'Enter / E: Train', close = 'Esc: Close' }) do
+            local hint = layout.named(controls, name)
+            eq(hint.props.text, caption)
+            eq(hint.props.autoSize, true)
+            eq(hint.props.wordWrap, false)
+        end
+        local column = layout.named(root, 'training')
+        eq(column.content[#column.content - 1], controls)
+        assert(column.content[#column.content].props.size.y >= 8)
+    end
+end)
+
+test('footer separates selection and action hints in a narrow logical layer', function()
+    setup(true, 400, 18) -- 800 wide at 2x GUI scale
+    local controls = layout.named(S.window.layout, 'controls')
+    eq(controls.props.horizontal, false)
+    eq(#controls.content, 2)
+    eq(layout.named(controls.content[1], 'move').props.text, 'Select')
+    eq(layout.named(controls.content[1], 'close').props.text, 'Esc: Close')
+    eq(layout.named(controls.content[2], 'train').props.text, 'Enter / E: Train')
+    invoke('player', text('Enter / E: Train').events.mouseClick)
+    drain(); eq(S.calls, 1)
+    invoke('player', text('Esc: Close').events.mouseClick)
+    eq(table.concat(S.modes, ','), 'Dialogue')
+end)
 
 test('compact header and skill rows align separate native text cells', function()
     setup(true, 400)

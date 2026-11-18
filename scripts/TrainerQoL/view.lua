@@ -8,6 +8,7 @@ local v = util.vector2
 local align = ui.ALIGNMENT
 local templates = I.MWUI.templates
 local inset = 8
+local arrowTextures
 
 local function label(name, w, h, horizontal)
     return {
@@ -28,6 +29,55 @@ end
 
 local function space(w, h)
     return { type = ui.TYPE.Widget, props = { size = v(w, h) } }
+end
+
+local function hint(name, value)
+    return { name = name, type = ui.TYPE.Text, template = templates.textNormal,
+        props = { text = value, autoSize = true, multiline = false, wordWrap = false } }
+end
+
+local function buildFooter(width, font, line, actions)
+    -- Some Morrowind fonts do not expose the Unicode arrows. Use the native
+    -- scrollbar arrows with the regular Morrowind font for the label.
+    arrowTextures = arrowTextures or {
+        ui.texture { path = 'textures/omw_menu_scroll_up.dds' },
+        ui.texture { path = 'textures/omw_menu_scroll_down.dds' },
+    }
+    local iconSize = math.max(8, math.floor(font * 2 / 3))
+    local function arrow(index)
+        return { type = ui.TYPE.Image, props = { resource = arrowTextures[index], size = v(iconSize, iconSize) } }
+    end
+    local move = flex('direction', true, { arrow(1), arrow(2), space(4, 0), hint('move', 'Select') })
+    move.props.arrange = align.Center
+
+    local train = hint('train', 'Enter / E: Train')
+    train.events = { mouseClick = async:callback(actions.train) }
+    local close = hint('close', 'Esc: Close')
+    close.events = { mouseClick = async:callback(actions.close) }
+
+    local gap = 6
+    local function flexibleGap()
+        local spacer = space(gap, 0)
+        spacer.external = { grow = 1 }
+        return spacer
+    end
+    local function strip(name, items)
+        local row = flex(name, true, items)
+        row.props.autoSize = false
+        row.props.size = v(width, line + 4)
+        row.props.arrange = align.Center
+        return row
+    end
+
+    -- Reserve enough ems for all three English hints, including the wider
+    -- “Check” variant and mono font. Native text widgets measure their captions.
+    if width >= 21 * font + 2 * gap then
+        return strip('controls', { move, flexibleGap(), train, flexibleGap(), close }), train
+    end
+    return flex('controls', false, {
+        strip('navigationHints', { move, flexibleGap(), close }),
+        strip('trainHint', { train }),
+    }), train
 end
 
 local function number(value)
@@ -109,16 +159,7 @@ local function build(actions)
     local purse = label('gold', width, line)
     purse.template = templates.textHeader
     local status = label('status', width, 0)
-    local controlHeight = width < 350 and rowHeight or line
-    local moveWidth, closeWidth = math.floor(width * 0.28), math.floor(width * 0.23)
-    local move = label('move', moveWidth, controlHeight)
-    move.props.text = 'Up/Down: Select'
-    local train = label('train', width - moveWidth - closeWidth, controlHeight, align.Center)
-    train.events = { mouseClick = async:callback(actions.train) }
-    local close = label('close', closeWidth, controlHeight, align.End)
-    close.props.text = 'Esc: Close'
-    close.events = { mouseClick = async:callback(actions.close) }
-    local footer = flex('controls', true, { move, train, close })
+    local footer, train = buildFooter(width, font, line, actions)
 
     local column = flex('training', false, {
         space(width, inset), header, space(width, 3), body, space(width, 5),

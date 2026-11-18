@@ -1,15 +1,57 @@
-# Testing experimental training
+# Testing the training window
 
-The original replacement window was confirmed in-game. Experimental purchases
-still need disposable-save verification. The automated suite uses API doubles,
-including delayed writes and separate event batches. Run it from the repository
-root with the unchanged C++ pricing comparison.
+The player verified the previous window and purchase backend in-game.
+Milestone 3 layout and focus checks are pending. The automated suite checks
+layout tables, event handling, and deferred transactions with API doubles.
+Run it from the repository root with the unchanged C++ pricing comparison.
 
 ```sh
 lua5.1 tests/run.lua
 luajit tests/run.lua
 python3 tests/check_pricing.py
 ```
+
+## Verify the redesigned window
+
+1. Install the mod and enable its manifest. In `scripts/TrainerQoL/config.lua`
+   set `enabled = true`, `enablePurchases = true` and
+   `advanceTrainingTime = false`. Disable competing training UI mods, restart
+   OpenMW, and load a disposable save near Ajira in the Balmora Mages Guild.
+   Use a character with enough gold and an offered skill that can increase at
+   least three times. Save this baseline before buying.
+2. Under **Options → Video**, choose **800×600** and use your usual Morrowind
+   GUI scale and font size. Reopen Training after changing resolution.
+   Talk to Ajira and choose **Training**. Confirm the title, Ajira's name, and
+   the three native skills. Check the dark background, border, font and gold
+   text against another native service window. All borders, rows and footer
+   controls should be visible.
+3. Press Down through all three rows, then Up. Confirm that exactly one row is
+   marked, selection wraps, and level and price remain aligned. Check long
+   names with a translated game or a disposable content fixture. Confirm that
+   the text wraps within its own column and leaves the numbers readable.
+4. Choose a trainable skill. Buy with Enter, then E after the result. Click an
+   available row for a third purchase. Confirm each action gives one level and
+   costs the displayed amount. After each result the window should remain open
+   with the same selection and refreshed level, next level, price and gold.
+   Hold Enter through a result and check that only one purchase occurs.
+5. With a capped skill or insufficient gold, select its row by keyboard and then
+   by mouse. Confirm the row stays visible and dimmed, shows the current level
+   and **Unavailable**, and explains the block without changing skill or gold.
+   See the restriction fixtures below for setup.
+6. Press Escape and verify that dialogue remains open. Reopen Training and try
+   Up/Down and E before clicking anywhere. Verify that the input used to open
+   the service cannot accidentally buy training. Close Training, finish the
+   conversation, save after the result, restart OpenMW, load, and buy again.
+7. Set **1024×768**, reload the baseline, and repeat steps 2–6. Also check at your
+   desktop resolution and, if used, your custom GUI scale/font. Check for
+   clipping in long names and recovery messages. The name cells reserve two
+   lines. Unusually long strings and extreme scales need visual checks.
+8. Quit, enable `advanceTrainingTime` and `debug`, restart, and reload the
+   baseline. Buy twice and verify a two-hour advance per session while paused.
+   Check the log and confirm that the clock result still allows another purchase.
+
+OpenMW 0.51 exposes shared mouse/keyboard focus events. The window uses a
+persistent selection marker and does not apply separate hover styling.
 
 ## Create and measure a baseline
 
@@ -92,7 +134,7 @@ and clock before and after.
 | Governing attribute | Use a trainer with higher skill and bring the relevant modified attribute to or below the player's base skill. Expect the attribute reason. Repeat with a fortification that raises it above the threshold. |
 | Maximum | Set the offered skill to 100 on a disposable character. Expect the maximum reason and no preview of 101. |
 | Refusal or unavailable trainer | Confirm a non-trainer or an NPC refusing service cannot enter Training. If a mod invalidates the target mid-session, expect rejection or a visible transaction failure. |
-| Preview | Quit and restart with `enablePurchases = false`. Enter, E and mouse should refresh the read-only view without changes. |
+| Preview | Quit and restart with `enablePurchases = false`. Rows should remain selectable and show **Unavailable**. Enter, E and the Check control should refresh without changing game state. |
 | Clock option | Quit and restart with `enablePurchases = true`, `advanceTrainingTime = true` and `debug = true`. Reload the baseline, buy twice, measure a 7,200-second delta for each paused session and confirm no training-rest regeneration. Repeat across midnight on a separate copy. Check `openmw.log` for both clock samples and confirm observation warnings leave the purchase successful and the next purchase available. |
 | Content trainer | Repeat the one-purchase and consecutive tests on an actual Tamriel Rebuilt trainer with the same content setup for the native and custom comparisons. |
 

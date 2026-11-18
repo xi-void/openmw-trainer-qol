@@ -1,6 +1,7 @@
 -- Engine doubles enforce contexts and defer events, barter/time writes and self stats.
 -- They deliberately do not certify OpenMW's actual scheduling or third-party mods.
 package.path = './?.lua;' .. package.path
+local layout = require('tests.ui_layout')
 local count = 0
 local S, config, player, trainer, core, types, I, P, G, context
 local function eq(a, b) assert(a == b, tostring(a) .. ' ~= ' .. tostring(b)) end
@@ -44,12 +45,9 @@ local function stack(n)
         self.count = self.count - amount
     end }
 end
-local function text(fragment)
-    for _, item in ipairs(S.window.layout.content[1].content) do
-        if item.props.text:find(fragment, 1, true) then return item end
-    end
-    error('Missing UI text: ' .. fragment)
-end
+local function text(fragment) return layout.text(S.window.layout, fragment) end
+local function row(name) return layout.row(S.window.layout, name) end
+local function selected(name) eq(layout.named(row(name), 'marker').props.text, '>') end
 local function frame()
     local events = S.events
     S.events = {}
@@ -76,7 +74,7 @@ local function release(code) invoke('player', P.engineHandlers.onKeyRelease, { c
 local function tap(code) press(code); release(code) end
 local function open() invoke('player', S.show, trainer) end
 
-local function setup(purchases)
+local function setup(purchases, viewportWidth)
     for name in pairs(package.loaded) do
         if name:match('^scripts%.TrainerQoL%.') then package.loaded[name] = nil end
     end
@@ -174,8 +172,10 @@ local function setup(purchases)
     package.loaded['openmw.interfaces'], package.loaded['openmw.self'] = I, player
     package.loaded['openmw.input'] = { KEY = key, isKeyPressed = function() return false end }
     package.loaded['openmw.async'] = { callback = function(_, fn) return fn end }
-    package.loaded['openmw.util'] = { vector2 = function(x, y) return { x, y } end }
-    package.loaded['openmw.ui'] = { TYPE = { Text = 'Text', Flex = 'Flex', Container = 'Container' },
+    package.loaded['openmw.util'] = { vector2 = function(x, y) return { x = x, y = y } end }
+    package.loaded['openmw.ui'] = { TYPE = { Text = 'Text', Flex = 'Flex', Container = 'Container', Widget = 'Widget' },
+        ALIGNMENT = { Start = 'Start', Center = 'Center', End = 'End' },
+        layers = { indexOf = function() return 1 end, { size = { x = viewportWidth or 800 } } },
         content = function(x) return x end, showMessage = function(msg) S.messages[#S.messages + 1] = msg end,
         create = function(layout)
             S.window = { layout = layout, update = function(self) assert(not self.destroyed) end,
@@ -207,28 +207,111 @@ local function unchanged()
     eq(S.skills.z.progress, 0.75); eq(S.level.progress, 3); eq(S.attr.strength, 2); eq(S.time, 100000)
 end
 
+test('compact header and skill rows align separate native text cells', function()
+    setup(true, 400)
+    local longName = 'Connaissance approfondie des enchantements anciens'
+    core.stats.Skill.records[1].name = longName
+    open()
+    local root = S.window.layout
+    eq(root.template, I.MWUI.templates.boxSolid)
+    eq(layout.named(root, 'title').props.text, 'Training')
+    eq(layout.named(root, 'trainer').props.text, 'Test trainer')
+    eq(layout.named(root, 'trainer').props.textAlignH, 'End')
+    local skills = layout.named(root, 'skills')
+    eq(#skills.content, 3)
+    local first, second = row(longName), row('A skill')
+    eq(first.props.horizontal, true)
+    eq(layout.named(first, 'skill').props.wordWrap, true)
+    eq(layout.named(first, 'skill').props.text, longName)
+    local rowWidth = 0
+    for i, cell in ipairs(first.content) do
+        eq(cell.props.size.x, second.content[i].props.size.x)
+        eq(cell.events, nil)
+        rowWidth = rowWidth + cell.props.size.x
+    end
+    assert(rowWidth + 16 < 400)
+    eq(layout.named(first, 'level').props.text, '21 > 22')
+    eq(layout.named(first, 'price').props.text, '210 gp')
+    eq(layout.named(first, 'price').props.textAlignH, 'End')
+    eq(layout.named(root, 'status').props.visible, false)
+end)
+
+test('navigation and purchase update the same layout after acknowledgment', function()
+    setup()
+    local window, root = S.window, S.window.layout
+    local skillRow = row('A skill')
+    tap(key.DownArrow)
+    selected('A skill')
+    eq(layout.named(row('Z skill'), 'marker').props.text, '')
+    eq(layout.named(skillRow, 'skill').template, I.MWUI.templates.textHeader)
+    tap(key.E)
+    eq(layout.named(root, 'status').props.text, 'Training...')
+    eq(layout.named(skillRow, 'price').props.text, '220 gp')
+    eq(layout.named(root, 'gold').props.text, 'Gold: 10,000')
+    drain()
+    eq(S.window, window); eq(S.window.layout, root); eq(row('A skill'), skillRow)
+    selected('A skill')
+    eq(layout.named(skillRow, 'price').props.text, '230 gp')
+    eq(layout.named(skillRow, 'level').props.text, '23 > 24')
+    eq(layout.named(root, 'status').props.text, 'Training completed.')
+    eq(layout.named(root, 'gold').props.text, 'Gold: 9,780')
+    tap(key.DownArrow)
+    eq(layout.named(root, 'status').props.visible, false)
+end)
+
+test('clicking a blocked row selects it without charging or dispatching a request', function()
+    setup()
+    S.skills.b.base = 100
+    open()
+    local blocked = row('B skill')
+    eq(layout.named(blocked, 'level').props.text, '100')
+    eq(layout.named(blocked, 'price').props.text, 'Unavailable')
+    assert(layout.named(blocked, 'skill').props.alpha < 1)
+    invoke('player', blocked.events.mouseClick)
+    selected('B skill')
+    text('Maximum skill reached.')
+    eq(#S.events, 0)
+    unchanged()
+    eq(S.calls, 0)
+end)
+
+test('a successful purchase refreshes eligibility when it reaches the trainer cap', function()
+    setup()
+    S.skills.z.base, S.stacks = 88, { stack(10000) }
+    open(); purchase()
+    local capped = row('Z skill')
+    selected('Z skill')
+    eq(layout.named(capped, 'price').props.text, 'Unavailable')
+    eq(layout.named(capped, 'level').props.text, '89')
+    text('Training completed.')
+    text('This trainer cannot teach you further.')
+    tap(key.E); drain()
+    text('This trainer cannot teach you further.')
+    eq(S.calls, 1)
+end)
+
 test('valid purchase verifies deferred payment and applied progression', function()
     setup(); tap(); eq(S.calls, 0); frame(); eq(money(), 9790); eq(S.pool, 710); eq(S.calls, 0)
     frame(); eq(S.calls, 0); frame(); eq(S.calls, 1); eq(S.skills.z.base, 22)
     drain(); eq(last().success, true); eq(S.level.progress, 4); eq(S.attr.strength, 3)
     eq(S.spec.combat, 3); eq(S.skills.z.progress, 0.75); eq(S.source, 'trainer')
     eq(S.timeCalls, 0); eq(S.fatigue, 75); eq(S.window.destroyed, nil)
-    text('> Z skill'); text('22 > 23'); text('Gold: 9790')
+    selected('Z skill'); text('22 > 23'); text('Gold: 9,790')
 end)
 test('consecutive Enter and E purchases retain selection and recalculate prices', function()
-    setup(); tap(key.DownArrow); purchase(key.E); text('> A skill')
+    setup(); tap(key.DownArrow); purchase(key.E); selected('A skill')
     eq(money(), 9780); eq(S.skills.a.base, 23)
-    purchase(key.Enter); eq(money(), 9550); eq(S.skills.a.base, 24); eq(S.calls, 2); text('> A skill')
+    purchase(key.Enter); eq(money(), 9550); eq(S.skills.a.base, 24); eq(S.calls, 2); selected('A skill')
 end)
 test('mouse row and button share the same purchase path', function()
-    setup(); invoke('player', text('B skill').events.mouseClick); drain()
-    eq(S.skills.b.base, 24); eq(S.lastSkill, 'b'); text('> B skill')
-    invoke('player', text('[ Train selected').events.mouseClick); drain(); eq(S.skills.b.base, 25)
+    setup(); invoke('player', row('B skill').events.mouseClick); drain()
+    eq(S.skills.b.base, 24); eq(S.lastSkill, 'b'); selected('B skill')
+    invoke('player', text('Enter / E: Train').events.mouseClick); drain(); eq(S.skills.b.base, 25)
 end)
 test('keyboard routes, hold and overlapping mouse requests cannot duplicate', function()
     setup(); press(key.E); press(key.E)
     invoke('player', S.window.layout.events.keyPress, { code = key.E })
-    invoke('player', text('[ Train selected').events.mouseClick)
+    invoke('player', text('Enter / E: Train').events.mouseClick)
     press(key.Enter); drain(); eq(S.calls, 1)
     press(key.E); drain(); eq(S.calls, 1)
     release(key.E); release(key.Enter); purchase(key.E); eq(S.calls, 2)
@@ -244,17 +327,17 @@ test('duplicate request, grant, step and result messages do not repeat mutations
 end)
 test('insufficient gold does not queue a purchase', function()
     setup(); S.stacks = { stack(209) }; open(); purchase()
-    eq(money(), 209); eq(S.calls, 0); eq(S.pool, 500); text('Insufficient gold')
+    eq(money(), 209); eq(S.calls, 0); eq(S.pool, 500); text('Not enough gold')
 end)
 test('gold is revalidated globally immediately before payment', function()
     setup(); tap(); S.stacks = { stack(10) }; drain()
     eq(money(), 10); eq(S.calls, 0); eq(S.pool, 500); eq(last().code, 'insufficient_gold')
 end)
 test('trainer cap rejects without mutations', function()
-    setup(); S.skills.z.base = 89; open(); purchase(); eq(S.calls, 0); eq(money(), 10000); text('cannot increase')
+    setup(); S.skills.z.base = 89; open(); purchase(); eq(S.calls, 0); eq(money(), 10000); text('cannot teach')
 end)
 test('modified governing attribute is enforced', function()
-    setup(); S.attribute = 21; open(); purchase(); unchanged(); eq(S.calls, 0); text('governing attribute')
+    setup(); S.attribute = 21; open(); purchase(); unchanged(); eq(S.calls, 0); text('Governing attribute')
 end)
 test('maximum skill and fractional overshoot are blocked', function()
     for _, value in ipairs({ 100, 99.5 }) do
@@ -273,7 +356,7 @@ test('a non-offered skill cannot be purchased through the coordinator', function
     setup(); tap(); S.events[1][3].skillId = 'c'; drain(); unchanged(); eq(last().code, 'skill_unavailable')
 end)
 test('changed quotes require another deliberate request', function()
-    setup(); S.skills.z.base = 22; purchase(); eq(S.calls, 0); text('Review the refreshed price')
+    setup(); S.skills.z.base = 22; purchase(); eq(S.calls, 0); text('Check the new offer')
     purchase(); eq(S.calls, 1); eq(money(), 9780)
     setup(); tap(); S.skills.z.base = 22; drain(); eq(S.calls, 0); eq(last().code, 'quote_changed')
 end)
@@ -351,7 +434,7 @@ end)
 test('a synchronous optional time error preserves training and allows another purchase', function()
     setup(); config.advanceTrainingTime = true; S.throwTime = true; purchase()
     eq(S.calls, 1); eq(S.skills.z.base, 22); eq(money(), 9790)
-    eq(last().success, true); eq(last().fault, false); text('optional time advance reported an error')
+    eq(last().success, true); eq(last().fault, false); text('Time advance failed')
     eq(S.timeCalls, 1); eq(S.time, 100000)
     S.throwTime = false; purchase(); eq(S.calls, 2); eq(S.timeCalls, 2); eq(S.time, 107200)
 end)
@@ -370,11 +453,11 @@ test('loading clears only the legacy clock lockout and preserves request IDs', f
     invoke('player', P.engineHandlers.onLoad, { fault = genuineFault })
     invoke('global', G.engineHandlers.onLoad, { fault = genuineFault })
     invoke('global', G.engineHandlers.onPlayerAdded, player)
-    drain(); purchase(); eq(S.calls, 0); text(genuineFault)
+    drain(); purchase(); eq(S.calls, 0); text('Training may be incomplete.')
 end)
 test('refund failure is visible and further purchases are stopped', function()
     setup(); S.veto, S.dropRefund = true, true; purchase(); eq(last().fault, true)
-    local before = S.calls; purchase(); eq(S.calls, before); text('Purchases stopped')
+    local before = S.calls; purchase(); eq(S.calls, before); text('Purchases are stopped')
 end)
 test('foreign pool changes are not overwritten during compensation', function()
     setup(); S.veto = true; tap(); frame(); frame(); frame(); S.pool = 999; drain()
@@ -384,7 +467,7 @@ test('read-only mode causes no payment, progression, event or time mutations', f
     setup(false); config.advanceTrainingTime = true
     for _ = 1, 3 do purchase(key.E) end
     unchanged(); eq(S.calls, 0); eq(S.removes, 0); eq(S.poolCalls, 0); eq(S.timeCalls, 0)
-    eq(next(G), nil); text('read-only preview')
+    eq(next(G), nil); text('Purchases are disabled')
 end)
 test('Escape before reservation cancels and returns to dialogue', function()
     setup(); tap(); tap(key.Escape); drain(); unchanged(); eq(S.calls, 0)
@@ -418,10 +501,10 @@ test('save/load during a pending transaction never replays a skill grant', funct
     G = invoke('global', dofile, 'scripts/TrainerQoL/global.lua')
     invoke('player', P.engineHandlers.onLoad, pd); invoke('global', G.engineHandlers.onLoad, gd)
     invoke('global', G.engineHandlers.onPlayerAdded, player)
-    open(); drain(); purchase(); eq(S.calls, 0); text('Save loaded during pending training')
+    open(); drain(); purchase(); eq(S.calls, 0); text('Training was interrupted in this save')
 end)
 test('stale UI callbacks from before closing cannot purchase after reopening', function()
-    setup(); local callback = text('A skill').events.mouseClick
+    setup(); local callback = row('A skill').events.mouseClick
     tap(key.Escape); S.modes[2] = 'Training'; open(); invoke('player', callback); drain(); unchanged(); eq(S.calls, 0)
 end)
 print(count .. ' purchase tests passed (deferred API doubles; not in-game validation).')

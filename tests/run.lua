@@ -1,5 +1,6 @@
 -- Run from the repository root with Lua 5.1 or LuaJIT. No engine is launched.
 package.path = './?.lua;' .. package.path
+local layout = require('tests.ui_layout')
 local tests = 0
 local function test(name, fn)
     fn()
@@ -113,7 +114,9 @@ package.loaded['openmw.interfaces'] = {
     SkillProgression = { skillLevelUp = function() error('Skill increase attempted') end },
 }
 package.loaded['openmw.ui'] = {
-    TYPE = { Container = 'Container', Flex = 'Flex', Text = 'Text' },
+    TYPE = { Container = 'Container', Flex = 'Flex', Text = 'Text', Widget = 'Widget' },
+    ALIGNMENT = { Start = 'Start', Center = 'Center', End = 'End' },
+        layers = { indexOf = function() return 1 end, { size = { x = 800 } } },
     content = function(items) return items end,
     create = function(layout)
         local element = { layout = layout, updates = 0 }
@@ -181,12 +184,10 @@ local function controller(enabled)
     return dofile('scripts/TrainerQoL/player.lua')
 end
 local function current() return windows[#windows] end
-local function children() return current().layout.content[1].content end
-local function findText(fragment)
-    for _, item in ipairs(children()) do
-        if item.props.text:find(fragment, 1, true) then return item end
-    end
-    error('Missing text: ' .. fragment)
+local function findText(fragment) return layout.text(current().layout, fragment) end
+local function row(name) return layout.row(current().layout, name) end
+local function selected(name)
+    equal(layout.named(row(name), 'marker').props.text, '>')
 end
 local function tap(handlers, code)
     handlers.onKeyPress({ code = code })
@@ -212,17 +213,17 @@ test('duplicate key routes and held keys select only once until release', functi
     equal(reads, before)
     handlers.onKeyRelease({ code = key.Enter })
     handlers.onKeyPress({ code = key.DownArrow })
-    findText('> A skill')
+    selected('A skill')
     current().layout.events.keyPress({ code = key.DownArrow })
     handlers.onKeyPress({ code = key.DownArrow })
-    findText('> A skill')
+    selected('A skill')
     handlers.onKeyRelease({ code = key.DownArrow })
     tap(handlers, key.DownArrow)
-    findText('> B skill')
+    selected('B skill')
     tap(handlers, key.DownArrow)
-    findText('> Z skill')
+    selected('Z skill')
     tap(handlers, key.UpArrow)
-    findText('> B skill')
+    selected('B skill')
     equal(handlers.onFrame, nil)
     equal(handlers.onUpdate, nil)
 end)
@@ -233,31 +234,31 @@ test('keyboard and mouse requests cannot partially apply a transaction', functio
     registered.show(trainer)
     for _ = 1, 10 do
         for _, code in ipairs({ key.Enter, key.NP_Enter, key.E }) do tap(script.engineHandlers, code) end
-        findText('[ Training unavailable').events.mouseClick()
+        findText('Enter / E: Check').events.mouseClick()
     end
     equal(playerStats.z.base, 100)
     equal(playerStats.z.progress, 0.75)
     equal(gold, 0)
     equal(removals, 0)
     equal(current().destroyed, nil)
-    findText('100 (blocked)')
-    findText('Maximum skill level is 100')
+    equal(layout.named(row('Z skill'), 'level').props.text, '100')
+    findText('Maximum skill reached')
 end)
 test('mouse selection and stale callbacks after close/reopen', function()
     controller(true)
     registered.show(trainer)
-    local row = findText('B skill')
-    row.events.mouseClick()
-    findText('> B skill')
-    findText('[ Close ]').events.mouseClick()
+    local skillRow = row('B skill')
+    skillRow.events.mouseClick()
+    selected('B skill')
+    findText('Esc: Close').events.mouseClick()
     equal(removals, 1)
     equal(modes[1], 'Dialogue')
     equal(#modes, 1)
     assert(current().destroyed)
     modes[2] = 'Training'
     registered.show(trainer)
-    row.events.mouseClick()
-    findText('> Z skill')
+    skillRow.events.mouseClick()
+    selected('Z skill')
 end)
 test('intervening modes hide the UI and can resume the active trainer', function()
     local script = controller(true)
@@ -293,7 +294,7 @@ test('invalid and failing reads remain closable without showing invented values'
     local script = controller(true)
     registered.show(nil)
     findText('Gold: Unavailable')
-    findText('[ Close ]').events.mouseClick()
+    findText('Esc: Close').events.mouseClick()
     modes[2] = 'Training'
     registered.show(trainer)
     valid = false
@@ -304,7 +305,7 @@ test('invalid and failing reads remain closable without showing invented values'
     npcStats.z = nil -- Deliberate API/read failure after previously valid data.
     tap(script.engineHandlers, key.E)
     findText('Could not read trainer data')
-    findText('[ Close ]').events.mouseClick()
+    findText('Esc: Close').events.mouseClick()
     equal(removals, 2)
 end)
 test('otherwise valid purchase remains explicitly read-only by default', function()
@@ -385,22 +386,22 @@ test('request deduplication, repeated deliberate inputs, selection and gold form
     local script = controller(true)
     gold = 1234567890
     registered.show(trainer)
-    findText('Gold: 1234567890')
+    findText('Gold: 1,234,567,890')
     tap(script.engineHandlers, key.DownArrow)
     local before = reads
     script.engineHandlers.onKeyPress({ code = key.E })
     current().layout.events.keyPress({ code = key.E })
     script.engineHandlers.onKeyPress({ code = key.E })
     equal(reads, before + 1)
-    findText('> A skill')
+    selected('A skill')
     script.engineHandlers.onKeyRelease({ code = key.E })
     tap(script.engineHandlers, key.E)
     equal(reads, before + 2)
-    findText('> A skill')
+    selected('A skill')
     gold = 0
     tap(script.engineHandlers, key.E)
     findText('Gold: 0')
-    findText('Insufficient gold')
+    findText('Not enough gold')
 end)
 test('debug logging is configurable; errors remain visible', function()
     local log = require('scripts.TrainerQoL.log')

@@ -1,10 +1,10 @@
 # OpenMW Trainer QoL
 
-Standalone Training window replacement for **OpenMW 0.51.0**. Experimental
-purchases are available for disposable-save testing. When enabled, the
-replacement opens in read-only mode unless you opt in to purchases. Training is
-instantaneous by default.
-In-game verification of purchases is pending.
+Standalone Training window replacement for **OpenMW 0.51.0**. A compact
+Morrowind-style window shows the trainer, three aligned skill rows, prices and
+gold. Buy repeated sessions directly from the window. Training is instantaneous
+by default. The player verified the purchase backend in-game. The redesigned
+window still needs visual checks in OpenMW.
 
 ## Install and enable
 
@@ -39,13 +39,19 @@ until investigated.
 | --- | --- |
 | Up / Down | Select a skill, wrapping at either end |
 | Enter / E / keypad Enter | Train once, or refresh eligibility in preview mode |
-| Click a skill row | Select it and issue the same request |
+| Click a skill row | Select and train if available. A blocked row shows its reason. |
 | Train / check control | Send the same request for the selected skill |
 | Escape / Close | Return to dialogue |
 
 Requests keep the window open and selection on the same skill ID if still
 offered. Held keys do not repeat; release and press again for another request.
 Wait for the result before pressing again. There is no five-session limit.
+
+The window uses OpenMW's Morrowind fonts, colors and border templates. Skill
+names wrap inside their own column, and blocked rows show their current level
+and **Unavailable**. There are no new UI settings. The layout uses the Windows
+layer width and native font size at opening. Close and reopen Training after a
+resolution change to remeasure it.
 
 With `advanceTrainingTime = true`, each verified purchase advances the clock
 by two game hours through OpenMW's world API. Both settings omit native rest,

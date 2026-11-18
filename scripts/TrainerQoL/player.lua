@@ -8,7 +8,6 @@ local self = require('openmw.self')
 local ui = require('openmw.ui')
 local backend = require('scripts.TrainerQoL.backend')
 local log = require('scripts.TrainerQoL.log')
-local view = require('scripts.TrainerQoL.view')
 local progression = require('scripts.TrainerQoL.progression')
 
 -- Fail before registering: unsupported engines retain their original window.
@@ -16,6 +15,7 @@ if core.API_REVISION ~= 129 or not I.UI or I.UI.version ~= 3 or not I.MWUI then
     print('[TrainerQoL] Requires the OpenMW 0.51 API (v129, UI v3).')
     return {}
 end
+local view = require('scripts.TrainerQoL.view')
 
 local KEY = input.KEY
 local keys = { KEY.UpArrow, KEY.DownArrow, KEY.Enter, KEY.NP_Enter, KEY.E, KEY.Escape }
@@ -27,7 +27,7 @@ local pending, fault
 local sequence = 0
 local generation = 0
 local status
-local actions
+local updateView
 
 local function active()
     return element ~= nil and I.UI.getMode() == I.UI.MODE.Training
@@ -43,6 +43,7 @@ end
 local function hide()
     generation = generation + 1
     if element then element:destroy(); element = nil end
+    updateView = nil
     snapshot = nil
     held = {}
 end
@@ -57,7 +58,7 @@ local function close()
 end
 
 local function render()
-    element.layout = view.layout(snapshot, selected, status, actions)
+    updateView(snapshot, selected, status, fault)
     element:update()
 end
 
@@ -65,7 +66,7 @@ local function selectRow(index)
     if not active() or pending or not snapshot.rows[index] then return end
     selected = index
     selectedId = snapshot.rows[index].id
-    status = snapshot.rows[index].reason
+    status = nil
     render()
 end
 
@@ -89,21 +90,24 @@ local function requestTraining()
         result = { reason = 'Training data could not be refreshed. Close and reopen Training.' }
     end
     acceptSnapshot(result.snapshot, result.reason)
-    status = result.reason
+    status = not result.ready and view.resultMessage(result) or nil
     if result.ready then
         if not previous or previous.current ~= result.row.current or previous.price ~= result.row.price then
-            status = 'Training values changed. Review the refreshed price and try again.'
+            status = view.resultMessage({ code = 'quote_changed' })
         elseif not I.SkillProgression or I.SkillProgression.version ~= 2 then
-            status = 'Experimental purchases require SkillProgression v2.'
+            log.error('Purchases require SkillProgression v2.')
+            status = 'Training unavailable.'
         else
             sequence = sequence + 1
             pending = { id = sequence, trainer = trainer, skillId = selectedId,
                 price = result.row.price, level = result.row.current }
+            log.debug(string.format('Request %d: %s at base %.2f, price %.0f gold.',
+                pending.id, pending.skillId, pending.level, pending.price))
             local sent, err = pcall(core.sendGlobalEvent, 'TrainerQoL_Request', {
                 id = pending.id, player = self.object, trainer = trainer, skillId = selectedId,
                 price = pending.price, level = pending.level,
             })
-            status = 'Training pending...'
+            status = 'Training...'
             if not sent then
                 log.error(tostring(err))
                 fault = 'Request delivery failed. Purchases stopped; reload a pre-training save.'
@@ -115,8 +119,9 @@ local function requestTraining()
 end
 
 local function clickRow(index)
+    if not active() or pending or not snapshot.rows[index] then return end
     selectRow(index)
-    requestTraining()
+    if snapshot.rows[index].trainable then requestTraining() end
 end
 
 local function keyPress(key)
@@ -142,8 +147,7 @@ local function show(target)
     if target and target ~= trainer then selectedId = nil end
     trainer = target or trainer
     acceptSnapshot(backend.snapshot(trainer, self))
-    status = fault or (pending and 'Training pending...')
-        or (snapshot.rows[selected] and snapshot.rows[selected].reason or snapshot.notice)
+    status = pending and 'Training...' or nil
     log.debug('Opened Training for ' .. snapshot.trainerName)
     -- Ignore the Enter/E that opened the service until it is released.
     for _, code in ipairs(keys) do held[code] = input.isKeyPressed(code) end
@@ -153,11 +157,14 @@ local function show(target)
             if currentGeneration == generation then return callback(...) end
         end
     end
-    actions = {
+    local actions = {
         select = guarded(clickRow), train = guarded(requestTraining), close = guarded(close),
         keyPress = guarded(keyPress), keyRelease = guarded(keyRelease),
     }
-    element = ui.create(view.layout(snapshot, selected, status, actions))
+    local layout
+    layout, updateView = view.build(actions)
+    updateView(snapshot, selected, status, fault)
+    element = ui.create(layout)
 end
 
 I.UI.registerWindow('Training', show, hide)
@@ -213,10 +220,10 @@ return {
             log.debug('Request result: ' .. tostring(result.code))
             if active() then
                 acceptSnapshot(backend.snapshot(trainer, self))
-                status = result.reason
+                status = view.resultMessage(result)
                 render()
             else
-                ui.showMessage(result.reason)
+                ui.showMessage(view.resultMessage(result))
             end
         end,
         TrainerQoL_Fault = function(reason)

@@ -59,7 +59,13 @@ local function frame()
     local actions = S.actions
     S.actions = {}
     for _, fn in ipairs(actions) do fn() end
-    for values, cache in pairs(S.cache) do for k, v in pairs(cache) do values[k] = v end end
+    for values, cache in pairs(S.cache) do
+        -- The immediate player read still uses the old base for unchanged XP.
+        if cache.base and cache.progress == nil then
+            values.progress = values.progress * (values.base + 1) / (cache.base + 1)
+        end
+        for k, v in pairs(cache) do values[k] = v end
+    end
     S.cache = {}
 end
 local function drain()
@@ -210,6 +216,83 @@ local function unchanged()
     eq(S.skills.z.progress, 0.75); eq(S.level.progress, 3); eq(S.attr.strength, 2); eq(S.time, 100000)
 end
 
+local function captureLog(run)
+    local original, messages = print, {}
+    print = function(message) messages[#messages + 1] = message end
+    local ok, err = pcall(run)
+    print = original
+    assert(ok, err)
+    return table.concat(messages, '\n')
+end
+
+test('retained XP on console-lowered and naturally near-threshold skills verifies after normalization', function()
+    local fixtures = {
+        { base = 10, cached = 0.68181824684143066, applied = 0.62500005960464478 }, -- Estirdalin request 46
+        { base = 21, cached = 0.949999988079071, applied = 0.908695638179779 }, -- Naturally accumulated XP
+    }
+    for _, fixture in ipairs(fixtures) do
+        setup(); config.debug = true
+        S.skills.z.base, S.skills.z.progress, S.level.progress = fixture.base, fixture.cached, 9
+        open()
+        local output = captureLog(function()
+            tap(); frame(); frame(); frame()
+            eq(S.skills.z.base, fixture.base + 1)
+            S.skills.z.progress = fixture.applied -- Include engine float rounding.
+            drain()
+        end)
+        for _, stage in ipairs({ 'global.before_payment', 'global.payment_observed', 'player.pre_grant_cached',
+            'player.post_grant_cached', 'global.verify_applied', 'global.result' }) do
+            assert(output:find('TRACE ' .. stage, 1, true), stage)
+        end
+        for _, value in ipairs({ 'trainerRef="trainer"', 'skillId="z"', 'levelProgress=10',
+            'attributes={strength=3}', 'specializations={combat=3' }) do
+            assert(output:find(value, 1, true), value)
+        end
+        assert(not output:find('mismatch=', 1, true))
+        assert(not output:find('global.refund_observed', 1, true))
+        eq(S.calls, 1); eq(last().fault, false); eq(last().success, true)
+        eq(money(), 10000 - fixture.base * 10); eq(S.pool, 500 + fixture.base * 10); eq(S.timeCalls, 0)
+        purchase(key.E)
+        eq(S.calls, 2); eq(last().success, true)
+    end
+end)
+
+test('diagnostics are silent when disabled and identify a true counter mismatch when enabled', function()
+    for _, debug in ipairs({ false, true }) do
+        setup(); config.debug = debug
+        local output = captureLog(function()
+            tap(); frame(); frame(); frame()
+            S.attr.strength = 2
+            drain()
+        end)
+        eq(output:find('TRACE ', 1, true) ~= nil, debug)
+        eq(output:find('mismatch="attributes.strength"', 1, true) ~= nil, debug)
+        eq(S.calls, 1); eq(last().fault, true); eq(money(), 9790); eq(S.pool, 710)
+    end
+end)
+
+test('unexplained applied XP faults without regranting or refunding acknowledged progression', function()
+    setup(); config.debug = true
+    local output = captureLog(function()
+        tap(); frame(); frame(); frame()
+        S.skills.z.progress = 0
+        drain()
+        purchase(key.E)
+    end)
+    assert(output:find('mismatch="skillProgress"', 1, true))
+    eq(last().code, 'progression_unresolved')
+    eq(last().fault, true); eq(S.calls, 1); eq(money(), 9790); eq(S.pool, 710); eq(S.timeCalls, 0)
+end)
+
+test('failed grant is not refunded when engine-side compensation cannot be verified', function()
+    setup(); S.throwAfter = true
+    tap(); frame(); frame(); frame()
+    S.skills.z.base = 22 -- Simulate a partial write surviving the local restore.
+    drain()
+    eq(last().code, 'progression_unresolved')
+    eq(last().fault, true); eq(S.calls, 1); eq(money(), 9790); eq(S.pool, 710)
+end)
+
 test('footer uses one padded, unwrapped line at 800 and 1024 with 18-pixel type', function()
     for _, width in ipairs({ 800, 1024 }) do
         setup(true, width, 18)
@@ -342,7 +425,7 @@ test('valid purchase verifies deferred payment and applied progression', functio
     setup(); tap(); eq(S.calls, 0); frame(); eq(money(), 9790); eq(S.pool, 710); eq(S.calls, 0)
     frame(); eq(S.calls, 0); frame(); eq(S.calls, 1); eq(S.skills.z.base, 22)
     drain(); eq(last().success, true); eq(S.level.progress, 4); eq(S.attr.strength, 3)
-    eq(S.spec.combat, 3); eq(S.skills.z.progress, 0.75); eq(S.source, 'trainer')
+    eq(S.spec.combat, 3); eq(S.skills.z.progress, 0.75 * 22 / 23); eq(S.source, 'trainer')
     eq(S.timeCalls, 0); eq(S.fatigue, 75); eq(S.window.destroyed, nil)
     selected('Z skill'); text('22 > 23'); text('Gold: 9,790')
 end)

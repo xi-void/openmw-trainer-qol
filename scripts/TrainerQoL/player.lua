@@ -185,13 +185,17 @@ local function grant(data)
             result = { granted = false, reason = check.reason or 'Training values changed while payment was pending.' }
             return
         end
-        result = progression.grant(self, pending.skillId, data.before)
+        result = progression.grant(self, pending.skillId, data.before, pending)
     end)
     if not ok then
         log.error(tostring(err))
         result = { granted = false, fault = true, reason = 'Progression error: ' .. tostring(err) }
     end
     result.id = data.id
+    log.trace('player.grant_ack', pending, function()
+        return { granted = result.granted, attempted = result.attempted, fault = result.fault,
+            reason = result.reason, uiMode = I.UI.getMode() }
+    end)
     local sent, sendError = pcall(core.sendGlobalEvent, 'TrainerQoL_Progress', result)
     if not sent then
         log.error('Progression result delivery failed: ' .. tostring(sendError))

@@ -13,6 +13,14 @@ local lastId = 0
 local function integer(n) return type(n) == 'number' and n >= 0 and n <= 2147483647 and n == math.floor(n) end
 local function gold(player) return types.Actor.inventory(player):countOf('gold_001') end
 
+local function traceBalances(current)
+    local goldOk, playerGold = pcall(gold, current.player)
+    local poolOk, pool = pcall(types.Actor.getBarterGold, current.trainer)
+    return { playerGold = goldOk and playerGold or tostring(playerGold),
+        trainerPool = poolOk and pool or tostring(pool),
+        goldBefore = current.goldBefore, poolBefore = current.poolBefore }
+end
+
 local function reply(player, result)
     local ok, err = pcall(function() player:sendEvent('TrainerQoL_Result', result) end)
     if not ok then log.error('Result delivery failed; do not retry: ' .. tostring(err)) end
@@ -25,6 +33,9 @@ local function finish(success, code, reason, critical)
     lastResult = { id = current.id, success = success, code = code,
         reason = fault or reason, fault = critical or false }
     log.debug('Request ' .. current.id .. ': ' .. code)
+    log.trace('global.result', current, function()
+        return { success = success, code = code, fault = lastResult.fault, reason = lastResult.reason }
+    end)
     if critical then log.error(lastResult.reason) end
     reply(current.player, lastResult)
 end
@@ -52,6 +63,7 @@ local function step(data)
     tx.processing = phase
     tx.phase = 'processing' -- A duplicated event cannot execute a phase twice.
     if phase == 'payment' then
+        log.trace('global.payment_observed', tx, function() return traceBalances(tx) end)
         if gold(tx.player) ~= tx.goldBefore - tx.price
             or types.Actor.getBarterGold(tx.trainer) ~= tx.poolBefore + tx.price then
             return fail('Payment did not match the requested amount.', true)
@@ -62,6 +74,10 @@ local function step(data)
         tx.player:sendEvent('TrainerQoL_Grant', { id = tx.id, trainer = tx.trainer,
             skillId = tx.skillId, price = tx.price, before = tx.before })
     elseif phase == 'refund' then
+        if tx.checkCompensation
+            and not progression.equal(progression.capture(tx.player, tx.skillId), tx.before) then
+            return finish(false, 'progression_unresolved', 'Progression could not be restored. Payment retained.', true)
+        end
         -- Do not overwrite unrelated inventory/pool changes or guess a refund amount.
         local moneyOk, moneyError = pcall(function()
             local money = gold(tx.player)
@@ -90,6 +106,11 @@ local function step(data)
                 and (not tx.checkCompensation or progression.equal(progression.capture(tx.player, tx.skillId), tx.before))
         end)
         restored = readOk and restored
+        log.trace('global.refund_observed', tx, function()
+            local ok, state = pcall(progression.capture, tx.player, tx.skillId)
+            return { balances = traceBalances(tx), progression = ok and state or tostring(state),
+                restored = restored, progressionWasChecked = tx.checkCompensation == true }
+        end)
         finish(false, 'transaction_failed', tx.reason .. (restored and ' Payment restored.' or ' Compensation could not be verified.'),
             tx.critical or not restored)
     elseif phase == 'time' then
@@ -138,6 +159,9 @@ local function request(data)
     tx = { id = data.id, player = data.player, trainer = data.trainer, skillId = data.skillId,
         skillName = row.name, price = row.price, before = before, goldBefore = result.snapshot.gold,
         poolBefore = pool, removed = 0, phase = 'reserve' }
+    log.trace('global.before_payment', tx, function()
+        return { playerGold = tx.goldBefore, trainerPool = tx.poolBefore, progression = before }
+    end)
     -- remove() updates counts immediately; setBarterGold() is deferred in 0.51.
     local left = tx.price
     for _, stack in ipairs(types.Actor.inventory(tx.player):findAll('gold_001')) do
@@ -158,15 +182,32 @@ local function progressResult(data)
     if not tx or data.id ~= tx.id or tx.phase ~= 'grant' then return end
     tx.phase = 'progressCheck'
     if not data.granted then
+        if data.fault then
+            return finish(false, 'progression_unresolved', (data.reason or 'Progression could not be verified.')
+                .. ' Payment retained.', true)
+        end
         tx.checkCompensation = data.attempted
-        return fail(data.reason or 'Training cancelled.', data.fault)
+        return fail(data.reason or 'Training cancelled.')
     end
+    tx.grantAcknowledged = true
     -- The player's self-stat cache is not enough: read engine state globally.
-    if not data.after or data.after.base ~= tx.before.base + 1
-        or not progression.equal(progression.capture(tx.player, tx.skillId), data.after) then
-        return fail('Applied progression differs from the acknowledged increase.', true)
+    local applied, matched, field, observed, expected
+    if not data.after then
+        field = 'missing acknowledgement'
+    elseif data.after.base ~= tx.before.base + 1 then
+        field, observed, expected = 'acknowledged.base', data.after.base, tx.before.base + 1
+    else
+        applied = progression.capture(tx.player, tx.skillId)
+        matched, field, observed, expected = progression.equalApplied(applied, data.after, tx.before)
     end
-    tx.applied = true
+    log.trace('global.verify_applied', tx, function()
+        return { progression = applied, acknowledged = data.after, balances = traceBalances(tx),
+            mismatch = field, observed = observed, expected = expected }
+    end)
+    if not matched then
+        return finish(false, 'progression_unresolved',
+            'Applied progression differs from the acknowledged increase. Payment retained.', true)
+    end
     if gold(tx.player) ~= tx.goldBefore - tx.price
         or types.Actor.getBarterGold(tx.trainer) ~= tx.poolBefore + tx.price then
         return finish(false, 'payment_changed', 'The skill increased, but payment changed before completion.', true)
@@ -179,6 +220,7 @@ local function progressResult(data)
             log.warn('Request ' .. tx.id .. ': time advance reported an error: ' .. tostring(err))
             return trained('The optional time advance reported an error.')
         end
+        log.trace('global.time_queued', tx, function() return { hours = 2 } end)
         local scheduled, scheduleError = pcall(defer, 'time')
         if not scheduled then
             log.warn('Request ' .. tx.id .. ': could not schedule clock observation: ' .. tostring(scheduleError))
@@ -194,6 +236,9 @@ local function guarded(fn)
         if ok then return end
         log.error(tostring(err))
         if tx then
+            log.trace('global.handler_error', tx, function()
+                return { phase = tx.phase, processing = tx.processing, error = tostring(err) }
+            end)
             if tx.phase == 'reserve' then
                 -- A synchronous remove may fail after earlier stacks were debited.
                 local readOk, amount = pcall(function() return tx.goldBefore - gold(tx.player) end)
@@ -202,7 +247,7 @@ local function guarded(fn)
                 fail('Payment error: ' .. tostring(err), tx.critical)
             elseif tx.phase == 'grant' then
                 fail('Could not deliver the progression request: ' .. tostring(err))
-            elseif not tx.applied and tx.processing ~= 'refund' and tx.processing ~= 'refundCheck' then
+            elseif not tx.grantAcknowledged and tx.processing ~= 'refund' and tx.processing ~= 'refundCheck' then
                 fail('Transaction verification error: ' .. tostring(err), true)
             else
                 finish(false, 'transaction_error', 'Transaction error: ' .. tostring(err), true)

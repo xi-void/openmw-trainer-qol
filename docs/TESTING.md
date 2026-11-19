@@ -117,8 +117,9 @@ Unpaused intervals add normal elapsed time. Exit Lua console mode with
 3. Press **Enter** once and wait for the result. Confirm the price matches the
    native debit, the player loses that amount, the NPC pool gains it, and the
    skill gains exactly one. Compare character progress and attribute and
-   specialization counters against the native run. Fractional skill XP should
-   remain unchanged. While paused, clock and fatigue should remain unchanged.
+   specialization counters against the native run. Native training preserves
+   stored XP. The reported fraction can fall when the skill's XP requirement
+   rises. While paused, clock and fatigue should remain unchanged.
 4. Check that the window stayed open, the skill remained selected, gold
    refreshed and the new price reflects the higher base skill. Press **E** once
    after the result. Repeat with a mouse click on a skill row. Count each
@@ -133,6 +134,43 @@ Unpaused intervals add normal elapsed time. Exit Lua console mode with
    exactly once. Use a separate disposable branch to test closing during a
    pending request. Closing before progression should refund a reserved debit.
    A purchase whose progression already ran may finish after closing.
+
+## Reproduce the Estirdalin progression mismatch
+
+1. Enable TrainerQoL, purchases, and `debug = true`. Leave
+   `advanceTrainingTime = false`. Restart OpenMW and make separate disposable
+   saves before any purchase or console changes. Keep the original save
+   untouched. Use Estirdalin in the Balmora Mages Guild and confirm Illusion is
+   offered, affordable and below both governing-attribute and trainer caps.
+2. Run one purchase on each fresh branch below. Use the console reads above
+   with `skill = 'illusion'` before and after each purchase. Record the exact
+   console commands and the measured fraction. A skill at 100 can have zero
+   stored XP, so do not treat every lowered skill as a nonzero-XP case.
+
+   | Branch | Setup |
+   | --- | --- |
+   | Natural low, zero XP | Use a character with naturally low Illusion and no XP accumulated in that skill. Record the actual base and fraction. |
+   | Natural low, nonzero XP | Cast Illusion spells on a separate branch until skill XP is near its next level, ideally 0.90–0.99. Avoid reaching the next skill level. If possible, also include a run with character level progress one increase below its threshold. Record both measures separately. |
+   | Console reduction, 100 → 10 | Record Illusion base, fraction and counters at 100. Exit Lua console mode with `exit()` and run `player->SetIllusion 10` in the standard console, or use the exact original command if different. Reenter `luap` and record the same fields again before training. |
+   | Matched XP control | If the console branch has zero XP, accrue Illusion XP at 10 on a separate copy or set a known fraction with `types.NPC.stats.skills.illusion(self).progress = 0.95` in `luap`. Close and reopen the console to verify the deferred write. Compare against a natural skill with similar base and nonzero XP. Mark any XP set through Lua as a controlled fixture. |
+
+3. Open Training and press Enter once per branch. Record the visible result,
+   gold, trainer pool, and Illusion level. Copy the corresponding
+   `[TrainerQoL] TRACE` lines from `openmw.log` before the next restart,
+   including `global.verify_applied` and any `global.refund_observed`.
+   Reload the pre-purchase save after a fault. The corrected verifier leaves
+   payment in place if an acknowledged grant may already have applied, and
+   it stops further purchases until a pre-purchase save is loaded.
+4. Within each request ID, compare `player.pre_grant_cached`,
+   `player.post_grant_cached` and `global.verify_applied`. The normalization
+   hypothesis predicts a base gain of exactly one, matching applied level-up
+   counters, an unchanged cached fraction immediately after the grant, and
+   an applied fraction of approximately
+   `beforeFraction * (beforeBase + 1) / (appliedBase + 1)`.
+   A zero/nonzero difference, a counter mismatch, or any larger discrepancy
+   needs separate investigation. With the correction, an expected ratio change
+   should produce `global.result` with `code="trained"`. Verify one debit, one
+   credit, one skill gain, and a second deliberate purchase on each branch.
 
 ## Verify rejection, preview and optional time
 

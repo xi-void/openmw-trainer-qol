@@ -34,6 +34,59 @@ is pending. Saved request counters prevent replay. Loading a save that recorded
 an in-flight transaction disables purchases because the engine cannot safely
 resume or roll back the whole transaction. Use a pre-purchase save in that case.
 
+## Diagnosing the Estirdalin progression mismatch
+
+The in-game diagnostic trace confirms the failing field was `skillProgress`.
+Estirdalin request 46 applied Illusion 10 → 11, level progress 54 → 55,
+Personality 2 → 3 and Magic 69 → 70. All cached and applied counters agreed.
+Cached XP was 0.68181824684143066 and the applied fraction was
+0.62500005960464478, exactly the cached value × 11/12. The old path restored
+player gold and the trainer's pool while the skill increase remained applied.
+Requests 1–4 on the older save succeeded with a zero XP fraction throughout.
+The reference was valid and the same throughout each purchase.
+
+Set `debug = true` and look for
+`[TrainerQoL] TRACE` in `openmw.log`. Each line carries the request ID, trainer
+reference and record ID when available, trainer validity, skill ID and price.
+
+| Trace stage | Evidence |
+| --- | --- |
+| `global.before_payment`, `global.payment_observed` | Original progression, player gold, original barter pool, and both applied balances before the grant. |
+| `player.pre_grant_cached`, `player.post_grant_cached` | Player-script reads just before and immediately after the grant. The latter can include cached writes. Failed grants log their pre-compensation state and error in `player.failed_grant_cached`. |
+| `player.grant_ack` | Whether progression was attempted and acknowledged, why a rejected grant stopped, and the current UI mode. |
+| `global.verify_applied` | Engine-side progression, cached acknowledgment, balances and the first field that differs, with both values. On an XP mismatch, the expected value is the fraction for the applied skill level. |
+| `global.refund_observed`, `global.result` | Final balances and progression after compensation, whether progression restoration was actually checked, and the result sent to the player. |
+
+OpenMW applies deferred player stat writes during its synchronized update.
+Events queued during a Lua event batch are delivered in a subsequent batch.
+The global verification already reads the engine-side values in that later
+batch. The question is whether the immediate acknowledgment and the later
+observation express the same quantity. OpenMW exposes a skill XP fraction
+divided by its current requirement. That requirement is proportional to
+`(base + 1)` for a fixed skill, class, and settings. When the base rises from
+10 to 11, unchanged stored XP predicts a new fraction of approximately the old
+fraction × 11/12. Ordinary engine float rounding applies.
+[Lua stat binding](https://github.com/OpenMW/openmw/blob/openmw-0.51.0/apps/openmw/mwlua/stats.cpp#L330-L413) ·
+[XP requirement](https://github.com/OpenMW/openmw/blob/openmw-0.51.0/apps/openmw/mwmechanics/npcstats.cpp#L170-L209) ·
+[Lua event and action phases](https://github.com/OpenMW/openmw/blob/openmw-0.51.0/apps/openmw/mwlua/luamanagerimp.cpp#L245-L261)
+
+OpenMW's legacy `SetIllusion` opcode changes the base and clears its modifier
+and damage. Its setter leaves stored skill XP and character counters intact.
+Reducing a skill from 100 to 10 can therefore raise the exposed fraction if
+the skill has stored XP. The same formula applies to naturally accumulated XP.
+The older in-game save had zero XP, so it does not test that case.
+[Console opcode](https://github.com/OpenMW/openmw/blob/openmw-0.51.0/apps/openmw/mwscript/statsextensions.cpp#L400-L423) ·
+[Base setter](https://github.com/OpenMW/openmw/blob/openmw-0.51.0/apps/openmw/mwmechanics/stat.cpp)
+
+The verifier now converts an unchanged cached fraction to the applied skill
+level's denominator and allows only a small relative tolerance for engine
+float rounding. Base skill, level progress and counters still have to match
+exactly. An unresolved acknowledgment stops further training without refunding
+or granting again. Failed grants still qualify for a refund after progression
+restoration is verified. The correction has automated coverage and still needs
+an in-game retest from a pre-purchase save.
+[Estirdalin reproduction](TESTING.md#reproduce-the-estirdalin-progression-mismatch)
+
 ## Error handling
 
 A declined or throwing progression handler triggers a best-effort restore of

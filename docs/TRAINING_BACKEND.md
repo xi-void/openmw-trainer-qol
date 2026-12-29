@@ -1,8 +1,9 @@
-# Training backend: Milestone 2
+# Training backend
 
-Experimental Lua purchases are implemented on official OpenMW 0.51.0,
-Lua API 129 and UI interface 3. Purchases are off by default. Instant training
-intentionally skips rest. Disposable-save verification remains pending.
+Purchases use the same protocol on OpenMW 0.51.0 and 0.52.0. The player
+registers the purchase window after the global script checks payment and
+refund support and sends `TrainerQoL_Ready` on player addition. Preview
+registers independently. [API audit](LUA_TRANSACTION_PARITY.md#openmw-052-audit)
 [OpenMW release source](https://github.com/OpenMW/openmw/tree/f4bec41444214a7903bebd178389ca22ca13f646)
 
 ## Transaction sequence
@@ -83,8 +84,8 @@ level's denominator and allows only a small relative tolerance for engine
 float rounding. Base skill, level progress and counters still have to match
 exactly. An unresolved acknowledgment stops further training without refunding
 or granting again. Failed grants still qualify for a refund after progression
-restoration is verified. The correction has automated coverage and still needs
-an in-game retest from a pre-purchase save.
+restoration is verified. Automated tests cover the original Estirdalin values.
+The in-game checks used Ajira and a controlled nonzero XP fraction.
 [Estirdalin reproduction](TESTING.md#reproduce-the-estirdalin-progression-mismatch)
 
 ## Error handling
@@ -108,8 +109,7 @@ ambiguous failure. Use the prior save if checks report an unresolved state.
 ## Price calculation
 
 `pricing.lua` implements the native selection-charge equations. It is a
-**source-derived calculation**, not a native quote call. The UI identifies it as
-such. Inputs are reread on every request and reopening.
+**source-derived calculation**. Inputs are reread on every request and reopening.
 
 Sources:
 
@@ -174,5 +174,5 @@ The Quicktrain comparison and alternatives are recorded separately.
 ## Validation
 
 The Lua tests use deferred API doubles. The pricing harness checks the existing
-formula against a C++ float reference. Both provide local coverage while in-game
-acceptance remains pending. [TESTING.md](TESTING.md)
+formula against a C++ float reference. See [TESTING.md](TESTING.md) for
+in-game results and the disposable-save procedure.

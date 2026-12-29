@@ -1,6 +1,7 @@
 -- Known vanilla progression fields. This is compensation, not arbitrary-mod rollback.
 local core = require('openmw.core')
 local types = require('openmw.types')
+local compat = require('scripts.TrainerQoL.compat')
 local log = require('scripts.TrainerQoL.log')
 local M = {}
 
@@ -9,11 +10,16 @@ function M.capture(player, skillId)
     local level = types.Actor.stats.level(player)
     local state = { base = skill.base, skillProgress = skill.progress,
         levelProgress = level.progress, attributes = {}, specializations = {} }
+    -- Never reserve payment with an incomplete snapshot for compensation.
+    assert(type(state.skillProgress) == 'number' and type(state.levelProgress) == 'number',
+        'Missing skill XP or level progress')
     for _, attribute in ipairs(core.stats.Attribute.records) do
         state.attributes[attribute.id] = level.skillIncreasesForAttribute[attribute.id]
+        assert(type(state.attributes[attribute.id]) == 'number', 'Missing attribute progress: ' .. attribute.id)
     end
     for _, id in ipairs({ 'combat', 'magic', 'stealth' }) do
         state.specializations[id] = level.skillIncreasesForSpecialization[id]
+        assert(type(state.specializations[id]) == 'number', 'Missing specialization progress: ' .. id)
     end
     return state
 end
@@ -80,7 +86,7 @@ function M.grant(player, skillId, before, request)
             return { progression = cached, mismatch = field, observed = observed, expected = expected }
         end)
         assert(matched, 'Progression state changed while payment was pending')
-        assert(I.SkillProgression and I.SkillProgression.version == 2, 'SkillProgression v2 is required')
+        assert(compat.canProgress(I))
     end)
     if not ok then
         log.error(tostring(err))

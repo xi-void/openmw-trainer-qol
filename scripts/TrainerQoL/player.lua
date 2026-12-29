@@ -1,5 +1,7 @@
 local config = require('scripts.TrainerQoL.config')
 if not config.enabled then return {} end
+local compat = require('scripts.TrainerQoL.compat')
+if not compat.supported('player') then return {} end
 
 local core = require('openmw.core')
 local I = require('openmw.interfaces')
@@ -9,12 +11,6 @@ local ui = require('openmw.ui')
 local backend = require('scripts.TrainerQoL.backend')
 local log = require('scripts.TrainerQoL.log')
 local progression = require('scripts.TrainerQoL.progression')
-
--- Fail before registering: unsupported engines retain their original window.
-if core.API_REVISION ~= 129 or not I.UI or I.UI.version ~= 3 or not I.MWUI then
-    print('[TrainerQoL] Requires the OpenMW 0.51 API (v129, UI v3).')
-    return {}
-end
 local view = require('scripts.TrainerQoL.view')
 
 local KEY = input.KEY
@@ -94,8 +90,8 @@ local function requestTraining()
     if result.ready then
         if not previous or previous.current ~= result.row.current or previous.price ~= result.row.price then
             status = view.resultMessage({ code = 'quote_changed' })
-        elseif not I.SkillProgression or I.SkillProgression.version ~= 2 then
-            log.error('Purchases require SkillProgression v2.')
+        elseif not compat.canProgress(I) then
+            log.error('Trainer progression is unavailable.')
             status = 'Training unavailable.'
         else
             sequence = sequence + 1
@@ -167,7 +163,16 @@ local function show(target)
     element = ui.create(layout)
 end
 
-I.UI.registerWindow('Training', show, hide)
+-- Registration disables native Training. Wait for the global-only payment
+-- and refund checks so a missing coordinator cannot leave a request pending.
+local registered = false
+local function register()
+    if registered then return end
+    local ok, err = pcall(I.UI.registerWindow, 'Training', show, hide)
+    if not ok then log.warn('Cannot register Training: ' .. tostring(err)) end
+    registered = ok
+end
+if not config.enablePurchases then register() end
 
 local function grant(data)
     if not pending or data.id ~= pending.id or pending.grantHandled then return end
@@ -216,6 +221,7 @@ return {
         end,
     },
     eventHandlers = {
+        TrainerQoL_Ready = register,
         TrainerQoL_Grant = grant,
         TrainerQoL_Result = function(result)
             if not pending or result.id ~= pending.id then return end

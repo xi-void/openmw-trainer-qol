@@ -1,15 +1,46 @@
 # Testing the training window
 
-The player verified the previous window and purchase backend in-game.
-Milestone 3 layout and focus checks are pending. The automated suite checks
-layout tables, event handling, and deferred transactions with API doubles.
-Run it from the repository root with the unchanged C++ pricing comparison.
+Run the model, UI and deferred transaction tests from the repository root.
+Each Lua command runs the suite for API 129 and 167. The pricing comparison
+uses the same C++ float reference for both runtimes.
 
 ```sh
 lua5.1 tests/run.lua
 luajit tests/run.lua
 python3 tests/check_pricing.py
 ```
+
+## v0.1.2 verification
+
+Lua 5.1.5 and LuaJIT 2.1 each passed 168 tests and 5,436 pricing cases.
+The tests include simulated revisions 166, 168, 200 and 999, invalid revisions,
+missing modules and functions, overrides during payment, duplicate requests,
+compensation failures and saving during a pending transaction. The failure
+fixtures intentionally produce warnings and errors.
+
+The Linux builds of OpenMW 0.51.0 (`f4bec41444`, API 129) and 0.52.0
+(`6624b6b935`, API 167) ran in isolated profiles with Morrowind, Tribunal and
+Bloodmoon. Temporary Lua scripts set starting gold and XP, opened NPC dialogue
+and read back state. Training used the dialogue service and keyboard or mouse
+input. These scripts and the disposable saves are excluded from the release.
+
+| Check | Observations on both engines |
+| --- | --- |
+| Native comparison | Ajira offered Enchant, Conjuration and Alchemy in that order at 56 gold each. The replacement matched. Native and custom purchases raised Alchemy from 5 to 6, took 56 gold and changed the XP fraction from 0.95 to about 0.814286. |
+| Repeat and reload | Held Enter, E and a row click gave one purchase each. Escape returned to dialogue. After saving, restarting and loading, keypad Enter completed request 4. Charges of 56, 67, 78 and 90 took player gold from 10,000 to 9,709 and raised the trainer pool from 800 to 1,091. Alchemy reached 9 with a 0.57 XP fraction. |
+| Time | Each timed session advanced the paused clock by 7,200 seconds within 0.01 seconds. Instant sessions left it unchanged. |
+| Rollback | A temporary handler vetoed the first Alchemy increase. The mod restored gold, pool, XP, base and counters. The next click on Train succeeded and Close returned to dialogue. |
+| Layout | At 800×600 and 1024×768 the three rows, selection marker, gold, status, arrows and footer fit at normal GUI scale. |
+| Tamriel Rebuilt 26.08 with Tamriel_Data 12 | Marcel Artaud in Firewatch taught Alchemy twice for 55 and 66 gold. Player gold fell from 10,000 to 9,879 and his pool rose from 200 to 321. |
+
+Both engines repeated the post-load purchase using the extracted release ZIP.
+OpenMW 0.52.0 also loaded the disposable 0.51.0 save, preserved the existing
+three purchases and completed request 4 exactly once.
+
+On 0.52.0 a deliberately incomplete SkillProgression override removed
+`skillLevelUp`. The mod logged the missing function and left native Training
+in place. Future API revisions have only been simulated. Other progression
+mods, translated text and extreme GUI scales still need individual checks.
 
 ## Verify the redesigned window
 
@@ -50,7 +81,7 @@ python3 tests/check_pricing.py
    baseline. Buy twice and verify a two-hour advance per session while paused.
    Check the log and confirm that the clock result still allows another purchase.
 
-OpenMW 0.51 exposes shared mouse/keyboard focus events. The window uses a
+OpenMW 0.51 and 0.52 expose shared mouse/keyboard focus events. The window uses a
 persistent selection marker and does not apply separate hover styling.
 
 ### Footer fit check
@@ -68,7 +99,7 @@ persistent selection marker and does not apply separate hover styling.
 
 ## Create and measure a baseline
 
-1. Use official OpenMW 0.51.0 with the usual Morrowind data and scripts. Disable
+1. Use OpenMW 0.51.0 or 0.52.0 with the usual Morrowind data and scripts. Disable
    competing Training mods. Install the TrainerQoL manifest, leave `enabled = false`,
    and fully restart. [Installation](../README.md#install-and-enable)
 2. Find Ajira in the Balmora Mages Guild, or use another ordinary trainer if

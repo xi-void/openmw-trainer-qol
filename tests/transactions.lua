@@ -2,6 +2,7 @@
 -- They deliberately do not certify OpenMW's actual scheduling or third-party mods.
 package.path = './?.lua;' .. package.path
 local layout = require('tests.ui_layout')
+local revision = ... or 129
 local count = 0
 local S, config, player, trainer, core, types, I, P, G, context
 local function eq(a, b) assert(a == b, tostring(a) .. ' ~= ' .. tostring(b)) end
@@ -80,7 +81,14 @@ local function release(code) invoke('player', P.engineHandlers.onKeyRelease, { c
 local function tap(code) press(code); release(code) end
 local function open() invoke('player', S.show, trainer) end
 
-local function setup(purchases, viewportWidth, fontSize)
+local function addPlayer()
+    if G.engineHandlers then
+        invoke('global', G.engineHandlers.onPlayerAdded, player)
+        drain()
+    end
+end
+
+local function setup(purchases, viewportWidth, fontSize, beforeLoad)
     for name in pairs(package.loaded) do
         if name:match('^scripts%.TrainerQoL%.') then package.loaded[name] = nil end
     end
@@ -98,6 +106,8 @@ local function setup(purchases, viewportWidth, fontSize)
             enqueue('player', event, data)
         end }
     player.object = player
+    player.remove = function() error('Cannot remove the player') end
+    player.moveInto = function() error('Cannot move the player into an inventory') end
     trainer = { id = 'trainer', isValid = function() return S.valid end }
     local records = {}
     for i, id in ipairs(ids) do
@@ -105,7 +115,7 @@ local function setup(purchases, viewportWidth, fontSize)
         S.skills[id] = { base = 20 + i, progress = 0.75 }
         S.npc[id] = { base = 90 - i, modified = 90 - i }
     end
-    core = { API_REVISION = 129, stats = { Skill = { records = records }, Attribute = {
+    core = { API_REVISION = revision, stats = { Skill = { records = records }, Attribute = {
         records = { { id = 'strength' } }, record = function() return { name = 'Strength' } end } },
         getGameTime = function()
             if S.throwClockRead then error('injected clock read error') end
@@ -152,9 +162,12 @@ local function setup(purchases, viewportWidth, fontSize)
     types.NPC.stats.skills.mercantile = function() return { modified = 40 } end
     for _, id in ipairs({ 'luck', 'personality' }) do types.Actor.stats.attributes[id] = function() return { modified = 40 } end end
     types.Actor.stats.attributes.strength = function() return { modified = S.attribute } end
-    I = { UI = { version = 3, MODE = { Training = 'Training' }, modes = S.modes,
+    I = { UI = { version = 3, MODE = { Training = 'Training' }, WINDOW = { Training = 'Training' }, modes = S.modes,
         getMode = function() return S.modes[#S.modes] end,
-        registerWindow = function(_, show, hide) S.show, S.hide = show, hide end,
+        registerWindow = function(_, show, hide)
+            S.registrations = (S.registrations or 0) + 1
+            S.show, S.hide = show, hide
+        end,
         removeMode = function()
             for i = #S.modes, 1, -1 do if S.modes[i] == 'Training' then table.remove(S.modes, i) end end
             S.hide()
@@ -205,9 +218,12 @@ local function setup(purchases, viewportWidth, fontSize)
             if S.throwTime then error('injected time error') end
             deferred(function() if not S.dropTime then S.time = S.time + hours * 3600 end end)
         end }
+    if beforeLoad then beforeLoad() end
     P = invoke('player', dofile, 'scripts/TrainerQoL/player.lua')
     G = invoke('global', dofile, 'scripts/TrainerQoL/global.lua')
-    open()
+    if config.enablePurchases then eq(S.show, nil) end
+    addPlayer()
+    if S.show then open() end
 end
 local function purchase(code) tap(code); drain() end
 local function last() return S.results[#S.results] end
@@ -224,6 +240,156 @@ local function captureLog(run)
     assert(ok, err)
     return table.concat(messages, '\n')
 end
+
+local function startup(change, purchases)
+    return captureLog(function() setup(purchases, nil, nil, change) end)
+end
+
+local function expectNative(change)
+    local output = startup(change)
+    assert(output:find('WARNING', 1, true), output)
+    eq(S.registrations, nil); eq(S.window, nil); eq(#S.events, 0)
+    eq(S.removes, 0); eq(S.poolCalls, 0); eq(S.calls, 0)
+    unchanged()
+end
+
+test('verified revisions register once without warnings, including duplicate readiness', function()
+    eq(startup(), '')
+    addPlayer()
+    eq(S.registrations, 1)
+    purchase(key.NP_Enter); eq(last().success, true); eq(S.calls, 1)
+end)
+
+test('old, missing and malformed revisions disable both scripts', function()
+    for _, value in ipairs({ 128, '167', 167.5, math.huge, false }) do
+        expectNative(function() core.API_REVISION = value or nil end)
+        eq(next(P), nil); eq(next(G), nil)
+    end
+end)
+
+test('intermediate and future revisions accept compatible interfaces and warn above 167', function()
+    for _, value in ipairs({ 166, 168, 999 }) do
+        local output = startup(function()
+            core.API_REVISION = value
+            I.UI.version, I.SkillProgression.version = 4, 3
+            config.advanceTrainingTime = true
+        end)
+        if value > 167 then
+            for _, contextName in ipairs({ 'player', 'global' }) do
+                assert(output:find('WARNING: ' .. contextName .. ': Lua API revision ' .. value, 1, true), output)
+            end
+            assert(output:find('167', 1, true), output)
+        else eq(output, '') end
+        purchase()
+        eq(last().success, true); eq(S.calls, 1); eq(S.skills.z.progress, 0.75 * 22 / 23)
+        eq(money(), 9790); eq(S.pool, 710); eq(S.time, 107200)
+        S.veto = true
+        purchase()
+        eq(last().success, false); eq(money(), 9790); eq(S.pool, 710); eq(S.time, 107200)
+    end
+end)
+
+test('missing common data or event APIs disable both scripts', function()
+    for _, remove in ipairs({
+        function() core.getGMST = nil end,
+        function() core.stats.Skill = nil end,
+        function() core.sendGlobalEvent = false end,
+        function() types.Actor.inventory = nil end,
+        function() types.Actor.stats.level = nil end,
+        function() types.NPC.stats.skills.a = nil end,
+        function() types.NPC.getDisposition = nil end,
+    }) do
+        expectNative(remove)
+        eq(next(P), nil); eq(next(G), nil)
+    end
+end)
+
+test('missing player capabilities retain native Training even on future revisions', function()
+    for _, remove in ipairs({
+        function() I.UI = nil end,
+        function() I.UI.version = 2 end,
+        function() I.UI.registerWindow = false end,
+        function() I.UI.removeMode = nil end,
+        function() I.UI.MODE = setmetatable({}, { __index = function() error('Unknown mode') end }) end,
+        function() I.MWUI.templates.textNormal = nil end,
+        function() package.loaded['openmw.ui'].create = nil end,
+        function() package.loaded['openmw.async'] = nil end,
+        function() package.loaded['openmw.input'].isKeyPressed = nil end,
+        function() I.SkillProgression = nil end,
+        function() I.SkillProgression.skillLevelUp = true end,
+        function() I.SkillProgression.SKILL_INCREASE_SOURCES.Trainer = nil end,
+    }) do
+        expectNative(function() core.API_REVISION = 200; remove() end)
+        eq(next(P), nil)
+    end
+end)
+
+test('missing global-only payment or refund capabilities prevent window registration', function()
+    for _, remove in ipairs({
+        function() package.loaded['openmw.world'] = nil end,
+        function() package.loaded['openmw.world'].players = nil end,
+        function() package.loaded['openmw.world'].players = {} end,
+        function() package.loaded['openmw.world'].createObject = nil end,
+        function() types.Actor.getBarterGold = nil end,
+        function() types.Actor.setBarterGold = false end,
+        function() player.sendEvent = nil end,
+        function() player.moveInto = nil end,
+        function() types.Actor.inventory = function() return { countOf = money } end end,
+    }) do
+        expectNative(remove)
+    end
+end)
+
+test('preview and instant training need only the capabilities they use', function()
+    eq(startup(function()
+        I.SkillProgression, core.sendGlobalEvent, types.Actor.stats.level = nil, nil, nil
+        package.loaded['openmw.world'] = nil
+    end, false), '')
+    purchase(); text('Purchases are disabled'); unchanged()
+    local function noClock()
+        package.loaded['openmw.world'].advanceTime = nil
+        core.getGameTime = nil
+    end
+    eq(startup(noClock), '')
+    purchase(); eq(last().success, true); eq(S.timeCalls, 0)
+    expectNative(function() config.advanceTrainingTime = true; noClock() end)
+end)
+
+test('a missing advisory clock reader cannot fault a completed purchase', function()
+    startup(function()
+        config.advanceTrainingTime = true
+        core.getGameTime = nil
+        setmetatable(core, { __index = function() error('Unknown API field') end })
+    end)
+    local output = captureLog(function() purchase() end)
+    assert(output:find('could not sample the clock', 1, true))
+    eq(last().success, true); eq(S.time, 107200); eq(S.timeCalls, 1)
+end)
+
+test('missing XP or counter data prevents payment before any mutation', function()
+    for _, remove in ipairs({
+        function() S.skills.z.progress = nil end,
+        function() S.level.progress = nil end,
+        function() S.attr.strength = nil end,
+        function() S.spec.stealth = nil end,
+    }) do
+        setup(); remove(); purchase()
+        eq(last().code, 'transaction_error')
+        eq(S.removes, 0); eq(S.poolCalls, 0); eq(S.calls, 0); eq(S.timeCalls, 0)
+    end
+end)
+
+test('loss of progression blocks requests or refunds a reservation without a grant', function()
+    setup()
+    local progression = I.SkillProgression
+    I.SkillProgression = nil
+    purchase(); unchanged(); eq(S.removes, 0); eq(S.calls, 0)
+    I.SkillProgression = progression
+    tap(); frame(); eq(money(), 9790)
+    progression.SKILL_INCREASE_SOURCES = nil
+    drain()
+    unchanged(); eq(S.calls, 0); eq(last().success, false); eq(last().fault, false)
+end)
 
 test('retained XP on console-lowered and naturally near-threshold skills verifies after normalization', function()
     local fixtures = {
@@ -623,20 +789,23 @@ test('stable save/load preserves request IDs and permits the next purchase', fun
     setup(); purchase()
     local pd = invoke('player', P.engineHandlers.onSave)
     local gd = invoke('global', G.engineHandlers.onSave)
+    S.show, S.hide = nil, nil
     P = invoke('player', dofile, 'scripts/TrainerQoL/player.lua')
     G = invoke('global', dofile, 'scripts/TrainerQoL/global.lua')
     invoke('player', P.engineHandlers.onLoad, pd); invoke('global', G.engineHandlers.onLoad, gd)
+    addPlayer()
     open(); purchase(); eq(S.calls, 2); eq(S.skills.z.base, 23); eq(last().id, 2)
 end)
 test('save/load during a pending transaction never replays a skill grant', function()
     setup(); tap(); frame()
     local pd = invoke('player', P.engineHandlers.onSave)
     local gd = invoke('global', G.engineHandlers.onSave)
+    S.show, S.hide = nil, nil
     P = invoke('player', dofile, 'scripts/TrainerQoL/player.lua')
     G = invoke('global', dofile, 'scripts/TrainerQoL/global.lua')
     invoke('player', P.engineHandlers.onLoad, pd); invoke('global', G.engineHandlers.onLoad, gd)
-    invoke('global', G.engineHandlers.onPlayerAdded, player)
-    open(); drain(); purchase(); eq(S.calls, 0); text('Training was interrupted.')
+    addPlayer()
+    open(); purchase(); eq(S.calls, 0); text('Training was interrupted.')
 end)
 test('stale UI callbacks from before closing cannot purchase after reopening', function()
     setup(); local callback = row('A skill').events.mouseClick

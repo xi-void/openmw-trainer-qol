@@ -1,7 +1,9 @@
 -- Global payment coordinator. Public events provide phase boundaries, not atomicity.
 local config = require('scripts.TrainerQoL.config')
+if not config.enabled or not config.enablePurchases then return {} end
+local compat = require('scripts.TrainerQoL.compat')
+if not compat.supported('global') then return {} end
 local core = require('openmw.core')
-if not config.enabled or not config.enablePurchases or core.API_REVISION ~= 129 then return {} end
 
 local world = require('openmw.world')
 local types = require('openmw.types')
@@ -9,9 +11,12 @@ local backend = require('scripts.TrainerQoL.backend')
 local progression = require('scripts.TrainerQoL.progression')
 local log = require('scripts.TrainerQoL.log')
 local tx, fault, lastResult
+local ready = false
 local lastId = 0
 local function integer(n) return type(n) == 'number' and n >= 0 and n <= 2147483647 and n == math.floor(n) end
 local function gold(player) return types.Actor.inventory(player):countOf('gold_001') end
+-- Sampling is advisory. Keep the lookup inside pcall for strict API tables.
+local function gameTime() return core.getGameTime() end
 
 local function traceBalances(current)
     local goldOk, playerGold = pcall(gold, current.player)
@@ -116,7 +121,7 @@ local function step(data)
     elseif phase == 'time' then
         -- The next event batch normally observes the queued advance. This shared
         -- clock can also move for other reasons and gives no per-action result.
-        local ok, after = pcall(core.getGameTime)
+        local ok, after = pcall(gameTime)
         if ok and type(after) == 'number' and type(tx.timeBefore) == 'number' then
             local elapsed = after - tx.timeBefore
             local observation = string.format('Request %d clock delta: %.3f s (before %.3f, after %.3f, requested 7200 s).',
@@ -131,7 +136,7 @@ local function step(data)
 end
 
 local function request(data)
-    if type(data) ~= 'table' or data.player ~= world.players[1]
+    if not ready or type(data) ~= 'table' or data.player ~= world.players[1]
         or not integer(data.id) or data.id == 0 then return end
     if fault then return reply(data.player, { id = data.id, success = false, code = 'fault', reason = fault, fault = true }) end
     if data.id <= lastId then
@@ -162,7 +167,7 @@ local function request(data)
     log.trace('global.before_payment', tx, function()
         return { playerGold = tx.goldBefore, trainerPool = tx.poolBefore, progression = before }
     end)
-    -- remove() updates counts immediately; setBarterGold() is deferred in 0.51.
+    -- remove() updates counts immediately; setBarterGold() is deferred.
     local left = tx.price
     for _, stack in ipairs(types.Actor.inventory(tx.player):findAll('gold_001')) do
         if left == 0 then break end
@@ -213,7 +218,7 @@ local function progressResult(data)
         return finish(false, 'payment_changed', 'The skill increased, but payment changed before completion.', true)
     end
     if config.advanceTrainingTime then
-        local sampled, before = pcall(core.getGameTime)
+        local sampled, before = pcall(gameTime)
         if sampled then tx.timeBefore = before end
         local queued, err = pcall(world.advanceTime, 2)
         if not queued then
@@ -283,6 +288,16 @@ return {
             end
         end,
         onPlayerAdded = function(player)
+            local ok, err = pcall(function()
+                assert(player == world.players[1], 'Cannot identify the current player')
+                compat.checkPayment(player, types.Actor.inventory(player))
+                player:sendEvent('TrainerQoL_Ready', {})
+            end)
+            ready = ok
+            if not ok then
+                log.warn('Payment unavailable, keeping native Training. ' .. tostring(err))
+                return
+            end
             if fault then log.error(fault); player:sendEvent('TrainerQoL_Fault', fault) end
         end,
     },

@@ -1,11 +1,10 @@
 -- Run from the repository root with Lua 5.1 or LuaJIT. No engine is launched.
 package.path = './?.lua;' .. package.path
 local layout = require('tests.ui_layout')
-local tests = 0
+local revisions = { 129, 167 }
+local cases = {}
 local function test(name, fn)
-    fn()
-    tests = tests + 1
-    print('ok - ' .. name)
+    cases[#cases + 1] = { name = name, run = fn }
 end
 local function equal(actual, expected)
     assert(actual == expected, tostring(actual) .. ' ~= ' .. tostring(expected))
@@ -81,7 +80,6 @@ for _, id in ipairs({ 'luck', 'personality' }) do
 end
 types.Actor.stats.dynamic = { fatigue = function() return readonly(priceStats) end }
 local core = {
-    API_REVISION = 129,
     getGMST = function(name)
         return ({ iTrainingMod = trainingMod, fFatigueBase = 1.25, fFatigueMult = 0.5 })[name]
     end,
@@ -89,7 +87,7 @@ local core = {
         record = function(id) equal(id, 'strength'); return readonly({ name = 'Strength' }) end,
     } },
 }
-local UI = { version = 3, MODE = { Training = 'Training' } }
+local UI = { version = 3, MODE = { Training = 'Training' }, WINDOW = { Training = 'Training' } }
 UI.getMode = function() return modes[#modes] end
 UI.registerWindow = function(name, show, hide)
     equal(name, 'Training')
@@ -195,14 +193,13 @@ local function tap(handlers, code)
     handlers.onKeyRelease({ code = code })
 end
 
-test('disabled and unsupported prototypes never register or create a window', function()
+test('disabled and pre-129 engines never register or create a window', function()
     equal(next(controller(false)), nil)
     equal(registered, nil)
     equal(#windows, 0)
-    core.API_REVISION = 166
+    core.API_REVISION = 128
     equal(next(controller(true)), nil)
     equal(registered, nil)
-    core.API_REVISION = 129
 end)
 test('duplicate key routes and held keys select only once until release', function()
     local script = controller(true)
@@ -428,6 +425,19 @@ test('eligibility read errors are contained before presenting a quote', function
     equal(result.snapshot, nil)
     assert(result.reason:find('Could not read trainer data', 1, true))
 end)
-print(tests .. ' tests passed (API doubles; not in-game validation).')
-local purchases = dofile('tests/transactions.lua')
-print((tests + purchases) .. ' total tests passed.')
+local total = 0
+for _, revision in ipairs(revisions) do
+    print('Model and preview tests for API ' .. revision)
+    for _, case in ipairs(cases) do
+        core.API_REVISION = revision
+        resetData()
+        case.run()
+        print('ok - ' .. case.name)
+    end
+    total = total + #cases
+end
+for _, revision in ipairs(revisions) do
+    print('Transaction tests for API ' .. revision)
+    total = total + assert(loadfile('tests/transactions.lua'))(revision)
+end
+print(total .. ' total tests passed (API doubles).')

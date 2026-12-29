@@ -1,8 +1,7 @@
 # Lua training transaction parity
 
-TrainerQoL runs on official OpenMW 0.51.0 (Lua API 129). Purchases are
-experimental and opt-in. The references below pin engine behavior to the
-release used for the implementation.
+TrainerQoL v0.1.2 runs on OpenMW 0.51.0 (Lua API 129) and 0.52.0 (167).
+The original implementation references below use the 0.51.0 source.
 
 | Mechanic | TrainerQoL behavior |
 | --- | --- |
@@ -11,13 +10,33 @@ release used for the implementation.
 | Attribute restriction | Compares player base skill to the modified governing attribute, matching native Training. |
 | Maximum skill | Rejects an increase beyond 100 up front, including fractional overshoot. This prevents payment when default progression would reject a capped skill. |
 | Price and payment | Uses the verified source-derived selection-charge formula and current disposition, barter stats, fatigue and GMSTs. Debits player gold and credits the trainer's barter pool by the same amount. The native display can show a nonzero quote where its actual charge is zero. |
-| Progression | Dispatches the same Trainer source as native Training, once. Default handlers apply a one-point gain, level/attribute/specialization progress and retain fractional skill XP. |
+| Progression | Dispatches the same Trainer source as native Training, once. Default handlers apply a one-point gain and level/attribute/specialization progress. They retain stored XP, so its displayed fraction can fall. |
 | Interaction | Refreshes the custom window after purchase and keeps the skill selected if still offered. Escape removes Training and leaves the original dialogue. No per-level session limit. |
-| Time and effects | Instant by default. Optional advancement calls the world API for two hours. Both settings omit native rest and its regeneration and timed effect processing. |
+| Time and effects | Two hours by default, instant when disabled. Both settings omit native rest and its regeneration and timed effect processing. |
 
 [Native training workflow and duration](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/apps/openmw/mwgui/trainingwindow.cpp#L163-L235) ·
 [Default progression handler](https://github.com/OpenMW/openmw/blob/f4bec41444214a7903bebd178389ca22ca13f646/files/data-mw/scripts/omw/playerskillhandlers.lua#L38-L116) ·
 [Pricing details](TRAINING_BACKEND.md#price-calculation)
+
+## OpenMW 0.52 audit
+
+The 0.52.0 Lua declarations, bundled scripts and engine bindings were compared
+with 0.51.0. No call signature or transaction formula used here needed a
+version-specific replacement. [In-game results](TESTING.md#v012-verification)
+
+| Area | Finding for API 167 |
+| --- | --- |
+| [UI interface](https://openmw.readthedocs.io/en/openmw-0.52.0/reference/lua-scripting/interface_ui.html) and MWUI | The bundled UI v3, MWUI templates and mode notification still support the Training window ID, target, show/hide callbacks, mode stack and return to dialogue. Registration disables the native window, so the player waits for global readiness when purchases are on. |
+| [Widgets](https://openmw.readthedocs.io/en/openmw-0.52.0/reference/lua-scripting/openmw_ui.html) and [input](https://openmw.readthedocs.io/en/openmw-0.52.0/reference/lua-scripting/openmw_input.html) | The Windows layer, vector2 sizes, alignments, text, image, flex, widget and container layouts, content, textures, element creation/update/destruction and showMessage remain available. The arrow textures, async callbacks, click and key events, key codes, modifier flags and held-key reads are unchanged. |
+| [Core](https://openmw.readthedocs.io/en/openmw-0.52.0/reference/lua-scripting/openmw_core.html) and [types](https://openmw.readthedocs.io/en/openmw-0.52.0/reference/lua-scripting/openmw_types.html) | Object identity, validity, enabled state, records, Training service, death, disposition, skill and attribute lookups, fatigue and GMST inputs are available in both contexts. The engine now uses record IDs internally for governing attributes. The mod already uses those IDs. |
+| [Pricing](https://github.com/OpenMW/openmw/blob/openmw-0.52.0/apps/openmw/mwgui/trainingwindow.cpp) and [barter](https://github.com/OpenMW/openmw/blob/openmw-0.52.0/apps/openmw/mwmechanics/mechanicsmanagerimp.cpp) | Skill ranking, selection charge, attribute and trainer caps, fatigue and barter arithmetic are unchanged. Prices remain source-derived. |
+| [SkillProgression](https://openmw.readthedocs.io/en/openmw-0.52.0/reference/lua-scripting/interface_skill_progression.html) and [stat bindings](https://github.com/OpenMW/openmw/blob/openmw-0.52.0/apps/openmw/mwlua/stats.cpp) | The bundled v2 interface and Morrowind handler still accept the Trainer source. Skill base, XP fraction, level progress and both counter groups retain deferred writes. The [XP requirement](https://github.com/OpenMW/openmw/blob/openmw-0.52.0/apps/openmw/mwmechanics/npcstats.cpp) remains proportional to base + 1 for a fixed class and skill. |
+| [Inventory](https://github.com/OpenMW/openmw/blob/openmw-0.52.0/apps/openmw/mwlua/objectbindings.cpp), [actor gold](https://github.com/OpenMW/openmw/blob/openmw-0.52.0/apps/openmw/mwlua/types/actor.cpp) and [world](https://openmw.readthedocs.io/en/openmw-0.52.0/reference/lua-scripting/openmw_world.html) | Counting, locating and removing stacks, getting and setting barter gold, creating and moving refund gold, and advancing time still work. The time argument is in hours and core clock readings are in seconds. Clock sampling is advisory. |
+| [Events and lifecycle](https://openmw.readthedocs.io/en/openmw-0.52.0/reference/lua-scripting/engine_handlers.html) | Global and player events still pass object references via self.object and world.players. Save/load handlers retain the same data. onPlayerAdded runs on new games and loads, when global inventory and object methods can be checked without moving gold. |
+
+The startup checks establish availability. They cannot establish that a future
+engine applies writes in the same order. The same quote, balance, one-level,
+XP, counter, refund and replay checks run on every accepted revision.
 
 ## Public APIs and contexts
 
@@ -64,7 +83,7 @@ a transaction stalls or reports a payment or progression fault. An optional
 clock error leaves verified purchases successful and is reported separately.
 
 Content mod trainers use the same live NPC data, including autocalculated skills.
-Tamriel Rebuilt and custom progression handlers still need in-game verification.
+The release checks covered one Tamriel Rebuilt trainer and a controlled veto.
 Another mod can veto progression, grant something besides a one-point increase,
 adjust stats between events, or replace Training. A progression handler that
 grants exactly one point but changes its normal bonuses can satisfy the skill
